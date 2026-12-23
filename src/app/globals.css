@@ -1,0 +1,132 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 216 33% 97%;
+    --foreground: 222 47% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 222 76% 40%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 142 72% 29%;
+    --secondary-foreground: 0 0% 100%;
+    --muted: 215 28% 93%;
+    --muted-foreground: 215 16% 45%;
+    --accent: 216 90% 94%;
+    --accent-foreground: 222 70% 32%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 215 25% 89%;
+    --input: 215 25% 86%;
+    --ring: 222 76% 50%;
+    --radius: 0.8rem;
+    --sidebar: 224 56% 12%;
+    --sidebar-foreground: 214 32% 93%;
+    --sidebar-muted: 215 22% 66%;
+    --sidebar-accent: 222 62% 21%;
+  }
+
+  .dark {
+    --background: 224 40% 6%;
+    --foreground: 210 40% 96%;
+    --card: 224 35% 10%;
+    --card-foreground: 210 40% 96%;
+    --popover: 224 35% 11%;
+    --popover-foreground: 210 40% 96%;
+    --primary: 217 91% 67%;
+    --primary-foreground: 224 47% 9%;
+    --secondary: 142 62% 47%;
+    --secondary-foreground: 224 47% 8%;
+    --muted: 223 28% 15%;
+    --muted-foreground: 215 20% 65%;
+    --accent: 223 30% 17%;
+    --accent-foreground: 213 94% 82%;
+    --destructive: 0 65% 56%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 223 24% 19%;
+    --input: 223 24% 22%;
+    --ring: 217 91% 67%;
+    --sidebar: 226 45% 7%;
+    --sidebar-foreground: 214 32% 92%;
+    --sidebar-muted: 215 20% 60%;
+    --sidebar-accent: 224 40% 14%;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html {
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  ::selection {
+    @apply bg-primary/20 text-foreground;
+  }
+
+  input[type="date"]::-webkit-calendar-picker-indicator,
+  input[type="month"]::-webkit-calendar-picker-indicator {
+    opacity: 0.55;
+    cursor: pointer;
+  }
+
+  .dark input[type="date"]::-webkit-calendar-picker-indicator,
+  .dark input[type="month"]::-webkit-calendar-picker-indicator {
+    filter: invert(1);
+  }
+}
+
+@layer utilities {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .text-balance {
+    text-wrap: balance;
+  }
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+  .surface-grid {
+    background-image: radial-gradient(circle at 1px 1px, hsl(var(--border)) 1px, transparent 0);
+    background-size: 22px 22px;
+  }
+}
+
+/* Slim, subtle scrollbars for desktop dashboards */
+@media (min-width: 1024px) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border)) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: hsl(var(--border));
+    border-radius: 999px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

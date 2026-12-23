@@ -1,0 +1,664 @@
+import { and, asc, desc, eq, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
+import {
+  bonds,
+  chambers,
+  farmers,
+  gateEntries,
+  inventoryMovements,
+  invoiceItems,
+  invoices,
+  loadingRecords,
+  packets,
+  payments,
+  receipts,
+  seasons,
+  sheds,
+  storageLocations,
+  trucks,
+  unloadingRecords,
+} from "@/db/schema";
+import { AppError } from "@/server/errors";
+import { emptyToNull, idFrom, jsonData, pagination, parseBody, requirePerm } from "@/server/http";
+import type { RouteContext } from "@/server/route-types";
+import { logAudit, nextNumber, notify, fyCode, toDateStr } from "@/server/services/core";
+import { cancelBond, createBond, updateBond } from "@/server/services/bonds";
+import {
+  IN_STOCK,
+  createLoading,
+  createUnloading,
+  markPackets,
+  transferPackets,
+} from "@/server/services/inventory";
+import {
+  bondSchema,
+  bondUpdateSchema,
+  gateEntrySchema,
+  loadingSchema,
+  packetMarkSchema,
+  transferSchema,
+  unloadingSchema,
+} from "@/lib/validations";
+import { istEndOfDay, istStartOfDay } from "@/lib/dates";
+
+/* -------------------------------- Bonds --------------------------------- */
+async function handleBonds(ctx: RouteContext) {
+  const { db, method, path, params, req } = ctx;
+  if (method === "GET") {
+    await requirePerm("bonds.view");
+    if (path[1]) {
+      const id = idFrom(path[1], "bond");
+      const [row] = await db
+        .select({
+          bond: bonds,
+          farmer: farmers,
+          season: seasons,
+          shedCode: sheds.code,
+          shedName: sheds.name,
+          chamberCode: chambers.code,
+          chamberName: chambers.name,
+          locationFloor: storageLocations.floor,
+          locationRow: storageLocations.rowLabel,
+        })
+        .from(bonds)
+        .innerJoin(farmers, eq(bonds.farmerId, farmers.id))
+        .innerJoin(seasons, eq(bonds.seasonId, seasons.id))
+        .leftJoin(sheds, eq(bonds.shedId, sheds.id))
+        .leftJoin(chambers, eq(bonds.chamberId, chambers.id))
+        .leftJoin(storageLocations, eq(bonds.locationId, storageLocations.id))
+        .where(eq(bonds.id, id))
+        .limit(1);
+      if (!row) throw new AppError(404, "Bond not found");
+      const [invoice] = await db.select().from(invoices).where(eq(invoices.bondId, id)).limit(1);
+      const items = invoice ? await db.select().from(invoiceItems).where(eq(invoiceItems.invoiceId, invoice.id)) : [];
+      const bondPayments = await db
+        .select({ payment: payments, receiptNumber: receipts.receiptNumber, receiptId: receipts.id, receiptType: receipts.type })
+        .from(payments)
+        .leftJoin(receipts, eq(receipts.paymentId, payments.id))
+        .where(eq(payments.bondId, id))
+        .orderBy(desc(payments.paymentDate), desc(payments.id));
+      const loading = await db
+        .select({ record: loadingRecords, shedCode: sheds.code, chamberCode: chambers.code })
+        .from(loadingRecords)
+        .leftJoin(sheds, eq(loadingRecords.shedId, sheds.id))
+        .leftJoin(chambers, eq(loadingRecords.chamberId, chambers.id))
+        .where(eq(loadingRecords.bondId, id))
+        .orderBy(desc(loadingRecords.loadedAt));
+      const unloading = await db.select().from(unloadingRecords).where(eq(unloadingRecords.bondId, id)).orderBy(desc(unloadingRecords.releasedAt));
+      const statusRows = await db
+        .select({ status: packets.status, c: sql<number>`count(*)::int`, kg: sql<number>`coalesce(sum(${packets.weightKg}),0)::float` })
+        .from(packets)
+        .where(eq(packets.bondId, id))
+        .groupBy(packets.status);
+      const packetStats = { stored: 0, transferred: 0, released: 0, damaged: 0, missing: 0 } as Record<string, number>;
+      for (const r of statusRows) packetStats[r.status] = Number(r.c);
+      return jsonData({
+        bond: row.bond,
+        farmer: row.farmer,
+        season: row.season,
+        placement: {
+          shedCode: row.shedCode,
+          shedName: row.shedName,
+          chamberCode: row.chamberCode,
+          chamberName: row.chamberName,
+          locationFloor: row.locationFloor,
+          locationRow: row.locationRow,
+        },
+        invoice: invoice ?? null,
+        invoiceItems: items,
+        payments: bondPayments,
+        loading,
+        unloading,
+        packetStats,
+        availablePackets: packetStats.stored + packetStats.transferred,
+      });
+    }
+
+    const { page, pageSize, offset } = pagination(params, 20);
+    const q = params.get("q")?.trim();
+    const seasonId = Number(params.get("seasonId") ?? 0);
+    const farmerId = Number(params.get("farmerId") ?? 0);
+    const status = params.get("status");
+    const conds = [];
+    if (q) {
+      const like = `%${q}%`;
+      conds.push(or(ilike(bonds.bondNumber, like), ilike(farmers.fullName, like), ilike(farmers.farmerCode, like), ilike(farmers.mobile, like), ilike(bonds.variety, like)));
+    }
+    if (seasonId) conds.push(eq(bonds.seasonId, seasonId));
+    if (farmerId) conds.push(eq(bonds.farmerId, farmerId));
+    if (status === "active") conds.push(inArray(bonds.status, ["active", "partially_released"]));
+    else if (status && status !== "all") conds.push(eq(bonds.status, status as typeof bonds.$inferSelect.status));
+    const where = conds.length ? and(...conds) : undefined;
+    const joined = () =>
+      db
+        .select({
+          id: bonds.id,
+          bondNumber: bonds.bondNumber,
+          farmerId: bonds.farmerId,
+          farmerName: farmers.fullName,
+          farmerCode: farmers.farmerCode,
+          farmerMobile: farmers.mobile,
+          seasonId: bonds.seasonId,
+          seasonName: seasons.name,
+          variety: bonds.variety,
+          depositDate: bonds.depositDate,
+          packetCount: bonds.packetCount,
+          packetWeightKg: bonds.packetWeightKg,
+          totalWeightKg: bonds.totalWeightKg,
+          storageRate: bonds.storageRate,
+          storageCharges: bonds.storageCharges,
+          discount: bonds.discount,
+          advanceAmount: bonds.advanceAmount,
+          receivedPackets: bonds.receivedPackets,
+          releasedPackets: bonds.releasedPackets,
+          damagedPackets: bonds.damagedPackets,
+          missingPackets: bonds.missingPackets,
+          remainingPackets: bonds.remainingPackets,
+          status: bonds.status,
+          createdAt: bonds.createdAt,
+          invoiceId: invoices.id,
+          invoiceNumber: invoices.invoiceNumber,
+          invoiceTotal: invoices.totalAmount,
+          invoicePaid: invoices.paidAmount,
+          invoiceBalance: invoices.balanceAmount,
+          invoiceStatus: invoices.status,
+          shedCode: sheds.code,
+          chamberCode: chambers.code,
+        })
+        .from(bonds)
+        .innerJoin(farmers, eq(bonds.farmerId, farmers.id))
+        .innerJoin(seasons, eq(bonds.seasonId, seasons.id))
+        .leftJoin(invoices, eq(invoices.bondId, bonds.id))
+        .leftJoin(sheds, eq(bonds.shedId, sheds.id))
+        .leftJoin(chambers, eq(bonds.chamberId, chambers.id));
+    const rows = await joined().where(where).orderBy(desc(bonds.id)).limit(pageSize).offset(offset);
+    const [cnt] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(bonds)
+      .innerJoin(farmers, eq(bonds.farmerId, farmers.id))
+      .where(where);
+    return jsonData({ rows, total: Number(cnt?.c ?? 0), page, pageSize });
+  }
+
+  if (method === "POST") {
+    const actor = await requirePerm("bonds.create");
+    const input = await parseBody(req, bondSchema);
+    const result = await createBond(db, actor, {
+      ...emptyToNull(input),
+      depositDate: input.depositDate,
+      shedId: input.shedId || null,
+      chamberId: input.chamberId || null,
+      locationId: input.locationId || null,
+    } as Parameters<typeof createBond>[2]);
+    return jsonData(result, 201);
+  }
+
+  if (path[1] && path[2] === "cancel" && method === "POST") {
+    const actor = await requirePerm("bonds.cancel");
+    const id = idFrom(path[1], "bond");
+    return jsonData(await cancelBond(db, actor, id));
+  }
+
+  if (path[1] && method === "PATCH") {
+    const actor = await requirePerm("bonds.edit");
+    const id = idFrom(path[1], "bond");
+    const input = await parseBody(req, bondUpdateSchema);
+    const result = await updateBond(db, actor, id, {
+      ...emptyToNull(input),
+      shedId: input.shedId === undefined ? undefined : input.shedId || null,
+      chamberId: input.chamberId === undefined ? undefined : input.chamberId || null,
+      locationId: input.locationId === undefined ? undefined : input.locationId || null,
+    });
+    return jsonData(result);
+  }
+  throw new AppError(405, "Method not allowed");
+}
+
+
+/* ------------------------------- Loading -------------------------------- */
+async function handleLoading(ctx: RouteContext) {
+  const { db, method, params, req } = ctx;
+  if (method === "GET") {
+    await requirePerm("loading.view");
+    const { page, pageSize, offset } = pagination(params, 20);
+    const q = params.get("q")?.trim();
+    const dateFrom = params.get("dateFrom");
+    const dateTo = params.get("dateTo");
+    const conds = [];
+    if (q) {
+      const like = `%${q}%`;
+      conds.push(or(ilike(loadingRecords.loadingNumber, like), ilike(loadingRecords.vehicleNumber, like), ilike(bonds.bondNumber, like), ilike(farmers.fullName, like), ilike(farmers.farmerCode, like)));
+    }
+    if (dateFrom) conds.push(gte(loadingRecords.loadedAt, istStartOfDay(dateFrom)));
+    if (dateTo) conds.push(lte(loadingRecords.loadedAt, istEndOfDay(dateTo)));
+    const where = conds.length ? and(...conds) : undefined;
+    const rows = await db
+      .select({
+        id: loadingRecords.id,
+        loadingNumber: loadingRecords.loadingNumber,
+        bondId: loadingRecords.bondId,
+        bondNumber: bonds.bondNumber,
+        farmerId: loadingRecords.farmerId,
+        farmerName: farmers.fullName,
+        farmerCode: farmers.farmerCode,
+        variety: loadingRecords.variety,
+        packetCount: loadingRecords.packetCount,
+        packetWeightKg: loadingRecords.packetWeightKg,
+        totalWeightKg: loadingRecords.totalWeightKg,
+        vehicleNumber: loadingRecords.vehicleNumber,
+        driverName: loadingRecords.driverName,
+        driverMobile: loadingRecords.driverMobile,
+        truckOwner: loadingRecords.truckOwner,
+        shedCode: sheds.code,
+        chamberCode: chambers.code,
+        floor: storageLocations.floor,
+        rowLabel: storageLocations.rowLabel,
+        loadingCharges: loadingRecords.loadingCharges,
+        labourCharges: loadingRecords.labourCharges,
+        labourDetails: loadingRecords.labourDetails,
+        supervisor: loadingRecords.supervisor,
+        remarks: loadingRecords.remarks,
+        photoUrl: loadingRecords.photoUrl,
+        loadedAt: loadingRecords.loadedAt,
+      })
+      .from(loadingRecords)
+      .innerJoin(bonds, eq(loadingRecords.bondId, bonds.id))
+      .innerJoin(farmers, eq(loadingRecords.farmerId, farmers.id))
+      .leftJoin(sheds, eq(loadingRecords.shedId, sheds.id))
+      .leftJoin(chambers, eq(loadingRecords.chamberId, chambers.id))
+      .leftJoin(storageLocations, eq(loadingRecords.locationId, storageLocations.id))
+      .where(where)
+      .orderBy(desc(loadingRecords.loadedAt), desc(loadingRecords.id))
+      .limit(pageSize)
+      .offset(offset);
+    const [cnt] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(loadingRecords)
+      .innerJoin(bonds, eq(loadingRecords.bondId, bonds.id))
+      .innerJoin(farmers, eq(loadingRecords.farmerId, farmers.id))
+      .where(where);
+    return jsonData({ rows, total: Number(cnt?.c ?? 0), page, pageSize });
+  }
+  if (method === "POST") {
+    const actor = await requirePerm("loading.create");
+    const input = await parseBody(req, loadingSchema);
+    const result = await createLoading(db, actor, {
+      ...emptyToNull(input),
+      locationId: input.locationId || null,
+    } as Parameters<typeof createLoading>[2]);
+    return jsonData(result, 201);
+  }
+  throw new AppError(405, "Method not allowed");
+}
+
+/* ------------------------------ Unloading ------------------------------- */
+async function handleUnloading(ctx: RouteContext) {
+  const { db, method, params, req } = ctx;
+  if (method === "GET") {
+    await requirePerm("unloading.view");
+    const { page, pageSize, offset } = pagination(params, 20);
+    const q = params.get("q")?.trim();
+    const dateFrom = params.get("dateFrom");
+    const dateTo = params.get("dateTo");
+    const conds = [];
+    if (q) {
+      const like = `%${q}%`;
+      conds.push(or(ilike(unloadingRecords.unloadingNumber, like), ilike(unloadingRecords.vehicleNumber, like), ilike(bonds.bondNumber, like), ilike(farmers.fullName, like), ilike(farmers.farmerCode, like)));
+    }
+    if (dateFrom) conds.push(gte(unloadingRecords.releasedAt, istStartOfDay(dateFrom)));
+    if (dateTo) conds.push(lte(unloadingRecords.releasedAt, istEndOfDay(dateTo)));
+    const where = conds.length ? and(...conds) : undefined;
+    const rows = await db
+      .select({
+        id: unloadingRecords.id,
+        unloadingNumber: unloadingRecords.unloadingNumber,
+        bondId: unloadingRecords.bondId,
+        bondNumber: bonds.bondNumber,
+        farmerId: unloadingRecords.farmerId,
+        farmerName: farmers.fullName,
+        farmerCode: farmers.farmerCode,
+        releaseType: unloadingRecords.releaseType,
+        packetCount: unloadingRecords.packetCount,
+        totalWeightKg: unloadingRecords.totalWeightKg,
+        vehicleNumber: unloadingRecords.vehicleNumber,
+        driverName: unloadingRecords.driverName,
+        driverMobile: unloadingRecords.driverMobile,
+        labourCharges: unloadingRecords.labourCharges,
+        transportCharges: unloadingRecords.transportCharges,
+        totalCharges: unloadingRecords.totalCharges,
+        labourDetails: unloadingRecords.labourDetails,
+        supervisor: unloadingRecords.supervisor,
+        releaseAuthorizedBy: unloadingRecords.releaseAuthorizedBy,
+        paymentVerified: unloadingRecords.paymentVerified,
+        remarks: unloadingRecords.remarks,
+        releasedAt: unloadingRecords.releasedAt,
+      })
+      .from(unloadingRecords)
+      .innerJoin(bonds, eq(unloadingRecords.bondId, bonds.id))
+      .innerJoin(farmers, eq(unloadingRecords.farmerId, farmers.id))
+      .where(where)
+      .orderBy(desc(unloadingRecords.releasedAt), desc(unloadingRecords.id))
+      .limit(pageSize)
+      .offset(offset);
+    const [cnt] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(unloadingRecords)
+      .innerJoin(bonds, eq(unloadingRecords.bondId, bonds.id))
+      .innerJoin(farmers, eq(unloadingRecords.farmerId, farmers.id))
+      .where(where);
+    return jsonData({ rows, total: Number(cnt?.c ?? 0), page, pageSize });
+  }
+  if (method === "POST") {
+    const actor = await requirePerm("unloading.create");
+    const input = await parseBody(req, unloadingSchema);
+    const result = await createUnloading(db, actor, emptyToNull(input) as Parameters<typeof createUnloading>[2]);
+    return jsonData(result, 201);
+  }
+  throw new AppError(405, "Method not allowed");
+}
+
+/* --------------------------------- Gate --------------------------------- */
+async function handleGate(ctx: RouteContext) {
+  const { db, method, path, params, req } = ctx;
+  if (method === "GET") {
+    await requirePerm("gate.view");
+    const { page, pageSize, offset } = pagination(params, 20);
+    const q = params.get("q")?.trim();
+    const status = params.get("status");
+    const dateFrom = params.get("dateFrom");
+    const dateTo = params.get("dateTo");
+    const conds = [];
+    if (q) {
+      const like = `%${q}%`;
+      conds.push(or(ilike(gateEntries.gateNumber, like), ilike(gateEntries.vehicleNumber, like), ilike(gateEntries.driverName, like), ilike(farmers.fullName, like), ilike(bonds.bondNumber, like)));
+    }
+    if (status === "inside" || status === "exited") conds.push(eq(gateEntries.status, status));
+    if (dateFrom) conds.push(gte(gateEntries.entryAt, istStartOfDay(dateFrom)));
+    if (dateTo) conds.push(lte(gateEntries.entryAt, istEndOfDay(dateTo)));
+    const where = conds.length ? and(...conds) : undefined;
+    const rows = await db
+      .select({
+        id: gateEntries.id,
+        gateNumber: gateEntries.gateNumber,
+        vehicleNumber: gateEntries.vehicleNumber,
+        driverName: gateEntries.driverName,
+        driverMobile: gateEntries.driverMobile,
+        purpose: gateEntries.purpose,
+        farmerId: gateEntries.farmerId,
+        farmerName: farmers.fullName,
+        farmerCode: farmers.farmerCode,
+        bondId: gateEntries.bondId,
+        bondNumber: bonds.bondNumber,
+        packetCount: gateEntries.packetCount,
+        securityStaff: gateEntries.securityStaff,
+        entryAt: gateEntries.entryAt,
+        exitAt: gateEntries.exitAt,
+        status: gateEntries.status,
+        remarks: gateEntries.remarks,
+      })
+      .from(gateEntries)
+      .leftJoin(farmers, eq(gateEntries.farmerId, farmers.id))
+      .leftJoin(bonds, eq(gateEntries.bondId, bonds.id))
+      .where(where)
+      .orderBy(desc(gateEntries.entryAt), desc(gateEntries.id))
+      .limit(pageSize)
+      .offset(offset);
+    const [cnt] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(gateEntries)
+      .leftJoin(farmers, eq(gateEntries.farmerId, farmers.id))
+      .leftJoin(bonds, eq(gateEntries.bondId, bonds.id))
+      .where(where);
+    return jsonData({ rows, total: Number(cnt?.c ?? 0), page, pageSize });
+  }
+
+  if (method === "POST" && !path[1]) {
+    const actor = await requirePerm("gate.manage");
+    const input = await parseBody(req, gateEntrySchema);
+    return db.transaction(async (rawTx) => {
+      const tx = rawTx as unknown as typeof db;
+      if (input.farmerId) {
+        const [f] = await tx.select({ id: farmers.id }).from(farmers).where(eq(farmers.id, input.farmerId)).limit(1);
+        if (!f) throw new AppError(400, "Selected farmer was not found");
+      }
+      if (input.bondId) {
+        const [b] = await tx.select({ id: bonds.id, farmerId: bonds.farmerId }).from(bonds).where(eq(bonds.id, input.bondId)).limit(1);
+        if (!b) throw new AppError(400, "Selected bond was not found");
+        if (input.farmerId && b.farmerId !== input.farmerId) throw new AppError(400, "Bond does not belong to the selected farmer");
+      }
+      const reg = input.vehicleNumber.trim().toUpperCase();
+      let [truck] = await tx.select().from(trucks).where(eq(trucks.registrationNumber, reg)).limit(1);
+      if (!truck) {
+        [truck] = await tx
+          .insert(trucks)
+          .values({ registrationNumber: reg, vehicleType: input.vehicleType || "Truck", ownerName: input.ownerName || null, ownerMobile: input.driverMobile || null })
+          .returning();
+      }
+      const fy = fyCode(toDateStr());
+      const gateNumber = await nextNumber(tx, `gate:${fy}`, `GATE-${fy}`, 5);
+      const [entry] = await tx
+        .insert(gateEntries)
+        .values({
+          gateNumber,
+          truckId: truck.id,
+          vehicleNumber: reg,
+          driverName: input.driverName || null,
+          driverMobile: input.driverMobile || null,
+          purpose: input.purpose,
+          farmerId: input.farmerId || null,
+          bondId: input.bondId || null,
+          packetCount: input.packetCount,
+          securityStaff: input.securityStaff || actor.name,
+          entryAt: new Date(),
+          status: "inside",
+          remarks: input.remarks || null,
+          createdBy: actor.id,
+        })
+        .returning();
+      await logAudit(tx, actor, "entry", "gate", entry.id, `Truck ${reg} entered at gate (${gateNumber})`);
+      return jsonData(entry, 201);
+    });
+  }
+
+  if (method === "POST" && path[1] && path[2] === "exit") {
+    const actor = await requirePerm("gate.manage");
+    const id = idFrom(path[1], "gate entry");
+    const [entry] = await db.select().from(gateEntries).where(eq(gateEntries.id, id)).for("update");
+    if (!entry) throw new AppError(404, "Gate entry not found");
+    if (entry.status === "exited") throw new AppError(409, "Truck has already exited");
+    const [updated] = await db
+      .update(gateEntries)
+      .set({ exitAt: new Date(), status: "exited" })
+      .where(eq(gateEntries.id, id))
+      .returning();
+    await logAudit(db, actor, "exit", "gate", id, `Truck ${entry.vehicleNumber} exited gate (${entry.gateNumber})`);
+    await notify(db, {
+      title: "Truck exited",
+      message: `${entry.vehicleNumber} exited through gate ${entry.gateNumber}.`,
+      type: "info",
+      link: "/gate",
+    });
+    return jsonData(updated);
+  }
+  throw new AppError(405, "Method not allowed");
+}
+
+async function handleTrucks(ctx: RouteContext) {
+  await requirePerm("gate.view");
+  const rows = await ctx.db
+    .select({
+      id: trucks.id,
+      registrationNumber: trucks.registrationNumber,
+      vehicleType: trucks.vehicleType,
+      ownerName: trucks.ownerName,
+      ownerMobile: trucks.ownerMobile,
+      capacityKg: trucks.capacityKg,
+      capacityPackets: trucks.capacityPackets,
+      isActive: trucks.isActive,
+      totalTrips: sql<number>`(select count(*)::int from gate_entries where gate_entries.truck_id = trucks.id)`,
+      lastEntryAt: sql<string | null>`(select max(gate_entries.entry_at)::text from gate_entries where gate_entries.truck_id = trucks.id)`,
+    })
+    .from(trucks)
+    .orderBy(asc(trucks.registrationNumber));
+  return jsonData(rows);
+}
+
+/* ------------------------------- Packets -------------------------------- */
+async function packetDetail(db: RouteContext["db"], id: number) {
+  const [row] = await db
+    .select({
+      packet: packets,
+      farmerName: farmers.fullName,
+      farmerCode: farmers.farmerCode,
+      farmerMobile: farmers.mobile,
+      bondNumber: bonds.bondNumber,
+      bondStatus: bonds.status,
+      seasonName: seasons.name,
+      shedCode: sheds.code,
+      shedName: sheds.name,
+      chamberCode: chambers.code,
+      chamberName: chambers.name,
+    })
+    .from(packets)
+    .innerJoin(farmers, eq(packets.farmerId, farmers.id))
+    .innerJoin(bonds, eq(packets.bondId, bonds.id))
+    .innerJoin(seasons, eq(packets.seasonId, seasons.id))
+    .leftJoin(sheds, eq(packets.shedId, sheds.id))
+    .leftJoin(chambers, eq(packets.chamberId, chambers.id))
+    .where(eq(packets.id, id))
+    .limit(1);
+  if (!row) throw new AppError(404, "Packet not found");
+  const movements = await db
+    .select()
+    .from(inventoryMovements)
+    .where(eq(inventoryMovements.packetId, id))
+    .orderBy(desc(inventoryMovements.createdAt), desc(inventoryMovements.id));
+  return { ...row, movements };
+}
+
+async function handlePackets(ctx: RouteContext) {
+  const { db, method, path, params, req } = ctx;
+  if (method === "GET") {
+    await requirePerm("packets.view");
+    if (path[1] === "stats") {
+      const seasonId = Number(params.get("seasonId") ?? 0);
+      const where = seasonId ? and(eq(packets.seasonId, seasonId)) : undefined;
+      const rows = await db
+        .select({ status: packets.status, c: sql<number>`count(*)::int`, kg: sql<number>`coalesce(sum(${packets.weightKg}),0)::float` })
+        .from(packets)
+        .where(where)
+        .groupBy(packets.status);
+      const byStatus: Record<string, { packets: number; kg: number }> = {
+        stored: { packets: 0, kg: 0 }, transferred: { packets: 0, kg: 0 }, released: { packets: 0, kg: 0 }, damaged: { packets: 0, kg: 0 }, missing: { packets: 0, kg: 0 },
+      };
+      let total = 0;
+      for (const r of rows) {
+        byStatus[r.status] = { packets: Number(r.c), kg: Number(r.kg) };
+        total += Number(r.c);
+      }
+      return jsonData({
+        byStatus,
+        total,
+        inStock: { packets: byStatus.stored.packets + byStatus.transferred.packets, kg: byStatus.stored.kg + byStatus.transferred.kg },
+      });
+    }
+    if (path[1] === "scan") {
+      const raw = (params.get("code") ?? "").trim();
+      if (!raw) throw new AppError(400, "Enter or scan a packet QR code");
+      const code = raw.replace(/^COLDERP\|PKT\|/, "").trim();
+      const [p] = await db.select({ id: packets.id }).from(packets).where(or(eq(packets.packetCode, code), eq(packets.qrCode, raw))).limit(1);
+      if (!p) throw new AppError(404, `No packet found for code ${code}`);
+      return jsonData(await packetDetail(db, p.id));
+    }
+    if (path[1]) {
+      const id = idFrom(path[1], "packet");
+      return jsonData(await packetDetail(db, id));
+    }
+
+    const { page, pageSize, offset } = pagination(params, 25);
+    const q = params.get("q")?.trim();
+    const status = params.get("status");
+    const bondId = Number(params.get("bondId") ?? 0);
+    const seasonId = Number(params.get("seasonId") ?? 0);
+    const shedId = Number(params.get("shedId") ?? 0);
+    const chamberId = Number(params.get("chamberId") ?? 0);
+    const variety = params.get("variety")?.trim();
+    const conds = [];
+    if (q) {
+      const like = `%${q}%`;
+      conds.push(or(ilike(packets.packetCode, like), ilike(packets.qrCode, like), ilike(bonds.bondNumber, like), ilike(farmers.fullName, like), ilike(farmers.farmerCode, like), ilike(farmers.mobile, like)));
+    }
+    if (status === "in_stock") conds.push(inArray(packets.status, IN_STOCK));
+    else if (status && status !== "all") conds.push(eq(packets.status, status as typeof packets.$inferSelect.status));
+    if (bondId) conds.push(eq(packets.bondId, bondId));
+    if (seasonId) conds.push(eq(packets.seasonId, seasonId));
+    if (shedId) conds.push(eq(packets.shedId, shedId));
+    if (chamberId) conds.push(eq(packets.chamberId, chamberId));
+    if (variety) conds.push(ilike(packets.variety, `%${variety}%`));
+    const where = conds.length ? and(...conds) : undefined;
+    const rows = await db
+      .select({
+        id: packets.id,
+        packetCode: packets.packetCode,
+        qrCode: packets.qrCode,
+        farmerId: packets.farmerId,
+        farmerName: farmers.fullName,
+        farmerCode: farmers.farmerCode,
+        bondId: packets.bondId,
+        bondNumber: bonds.bondNumber,
+        variety: packets.variety,
+        weightKg: packets.weightKg,
+        shedId: packets.shedId,
+        shedCode: sheds.code,
+        chamberId: packets.chamberId,
+        chamberCode: chambers.code,
+        locationId: packets.locationId,
+        floor: packets.floor,
+        rowLabel: packets.rowLabel,
+        storageDate: packets.storageDate,
+        status: packets.status,
+        releasedAt: packets.releasedAt,
+      })
+      .from(packets)
+      .innerJoin(farmers, eq(packets.farmerId, farmers.id))
+      .innerJoin(bonds, eq(packets.bondId, bonds.id))
+      .leftJoin(sheds, eq(packets.shedId, sheds.id))
+      .leftJoin(chambers, eq(packets.chamberId, chambers.id))
+      .where(where)
+      .orderBy(desc(packets.id))
+      .limit(pageSize)
+      .offset(offset);
+    const [cnt] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(packets)
+      .innerJoin(farmers, eq(packets.farmerId, farmers.id))
+      .innerJoin(bonds, eq(packets.bondId, bonds.id))
+      .where(where);
+    return jsonData({ rows, total: Number(cnt?.c ?? 0), page, pageSize });
+  }
+
+  if (method === "POST" && path[1] === "transfer") {
+    const actor = await requirePerm("packets.manage");
+    const input = await parseBody(req, transferSchema);
+    return jsonData(await transferPackets(db, actor, { ...input, toLocationId: input.toLocationId || null }));
+  }
+  if (method === "POST" && path[1] === "mark") {
+    const actor = await requirePerm("packets.manage");
+    const input = await parseBody(req, packetMarkSchema);
+    return jsonData(await markPackets(db, actor, input));
+  }
+  throw new AppError(405, "Method not allowed");
+}
+
+export const OPERATIONS_RESOURCES = new Set(["bonds", "loading", "unloading", "gate", "trucks", "packets"]);
+
+export async function handleOperations(ctx: RouteContext) {
+  switch (ctx.path[0]) {
+    case "bonds": return handleBonds(ctx);
+    case "loading": return handleLoading(ctx);
+    case "unloading": return handleUnloading(ctx);
+    case "gate": return handleGate(ctx);
+    case "trucks": return handleTrucks(ctx);
+    case "packets": return handlePackets(ctx);
+    default: throw new AppError(404, "API route not found");
+  }
+}

@@ -1,0 +1,16 @@
+node_modules
+.next
+.data
+.open-next
+.wrangler
+.env
+.env.local
+.env.*.local
+public/uploads
+*.log
+next-env.d.ts
+tsconfig.tsbuildinfo
+.dev.vars
+/freebuff-sites-build/
+/.open-next/
+/.wrangler/
