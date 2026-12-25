@@ -27,7 +27,9 @@ import {
 } from "./core";
 
 export type CreateBondInput = {
-  farmerId: number;
+  farmerId?: number | null;
+  farmerName?: string;
+  farmerMobile?: string | null;
   seasonId: number;
   variety: string;
   depositDate?: string;
@@ -41,6 +43,8 @@ export type CreateBondInput = {
   shedId?: number | null;
   chamberId?: number | null;
   locationId?: number | null;
+  shelfLabel?: string | null;
+  vehicleNumber?: string | null;
   remarks?: string | null;
 };
 
@@ -53,8 +57,31 @@ export async function createBond(db: DB, actor: Actor | null, input: CreateBondI
 
   return db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as DB;
-    const [farmer] = await tx.select().from(farmers).where(eq(farmers.id, input.farmerId)).limit(1);
-    if (!farmer || !farmer.isActive) throw new AppError(400, "Select an active farmer");
+    let farmer: typeof farmers.$inferSelect | undefined;
+    if (input.farmerId) {
+      const [found] = await tx.select().from(farmers).where(eq(farmers.id, input.farmerId)).limit(1);
+      if (!found || !found.isActive) throw new AppError(400, "Select an active farmer");
+      farmer = found;
+    } else {
+      const name = input.farmerName?.trim();
+      if (!name || name.length < 2) throw new AppError(400, "Farmer name is required");
+      const [existing] = await tx.select().from(farmers).where(eq(farmers.fullName, name)).limit(1);
+      if (existing) {
+        farmer = existing;
+      } else {
+        const farmerCode = await nextNumber(tx, "farmer", "FRM", 4);
+        const [created] = await tx
+          .insert(farmers)
+          .values({
+            farmerCode,
+            fullName: name,
+            mobile: input.farmerMobile?.trim() || "0000000000",
+            isActive: true,
+          })
+          .returning();
+        farmer = created;
+      }
+    }
     const [season] = await tx.select().from(seasons).where(eq(seasons.id, input.seasonId)).limit(1);
     if (!season) throw new AppError(400, "Select a storage season");
     if (season.status === "closed") throw new AppError(409, `Season ${season.name} is closed. Create or open another season to register bonds.`);
@@ -108,6 +135,8 @@ export async function createBond(db: DB, actor: Actor | null, input: CreateBondI
         shedId: input.shedId ?? null,
         chamberId: input.chamberId ?? null,
         locationId: input.locationId ?? null,
+        shelfLabel: input.shelfLabel?.trim() || null,
+        vehicleNumber: input.vehicleNumber?.trim().toUpperCase() || null,
         status: "pending",
         qrCode: `COLDERP|BOND|${bondNumber}`,
         remarks: input.remarks ?? null,
@@ -222,6 +251,8 @@ export async function updateBond(
     shedId?: number | null;
     chamberId?: number | null;
     locationId?: number | null;
+    shelfLabel?: string | null;
+    vehicleNumber?: string | null;
   },
 ) {
   return db.transaction(async (rawTx) => {
@@ -239,6 +270,8 @@ export async function updateBond(
     const patch: Partial<typeof bonds.$inferInsert> = { updatedAt: new Date() };
     if (input.variety !== undefined) patch.variety = input.variety.trim();
     if (input.remarks !== undefined) patch.remarks = input.remarks;
+    if (input.shelfLabel !== undefined) patch.shelfLabel = input.shelfLabel?.trim() || null;
+    if (input.vehicleNumber !== undefined) patch.vehicleNumber = input.vehicleNumber?.trim().toUpperCase() || null;
 
     let invoice = null as typeof invoices.$inferSelect | null;
     if (!hasStock) {

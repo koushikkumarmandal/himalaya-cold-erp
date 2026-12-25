@@ -16,7 +16,7 @@ import { Input, Textarea } from "@/components/ui/input";
 
 type Settings = {
   id: number; companyName: string; tagline: string | null; logoUrl: string | null; address: string; phone: string | null; email: string | null;
-  gstin: string | null; pan: string | null; defaultTaxRate: number; bondTerms: string | null; updatedAt: string;
+  gstin: string | null; pan: string | null; upiId: string | null; defaultTaxRate: number; bondTerms: string | null; updatedAt: string;
 };
 
 export default function SettingsPage() {
@@ -24,14 +24,14 @@ export default function SettingsPage() {
   const user = useCurrentUser();
   const editable = can("settings.manage");
   const { data, error, isLoading, mutate } = useApi<Settings>("/api/settings");
-  const [form, setForm] = React.useState({ companyName: "", tagline: "", logoUrl: "", address: "", phone: "", email: "", gstin: "", pan: "", defaultTaxRate: "0", bondTerms: "" });
+  const [form, setForm] = React.useState({ companyName: "", tagline: "", logoUrl: "", address: "", phone: "", email: "", gstin: "", pan: "", upiId: "", defaultTaxRate: "0", bondTerms: "" });
   const [err, setErr] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [dirty, setDirty] = React.useState(false);
 
   React.useEffect(() => {
     if (!data || dirty) return;
-    setForm({ companyName: data.companyName ?? "", tagline: data.tagline ?? "", logoUrl: data.logoUrl ?? "", address: data.address ?? "", phone: data.phone ?? "", email: data.email ?? "", gstin: data.gstin ?? "", pan: data.pan ?? "", defaultTaxRate: String(data.defaultTaxRate ?? 0), bondTerms: data.bondTerms ?? "" });
+    setForm({ companyName: data.companyName ?? "", tagline: data.tagline ?? "", logoUrl: data.logoUrl ?? "", address: data.address ?? "", phone: data.phone ?? "", email: data.email ?? "", gstin: data.gstin ?? "", pan: data.pan ?? "", upiId: data.upiId ?? "", defaultTaxRate: String(data.defaultTaxRate ?? 0), bondTerms: data.bondTerms ?? "" });
   }, [data, dirty]);
 
   function set<K extends keyof typeof form>(key: K, value: string) { setDirty(true); setForm((f) => ({ ...f, [key]: value })); }
@@ -80,6 +80,7 @@ export default function SettingsPage() {
             </FormSection>
             <FormSection title="Billing & bond defaults">
               <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Company UPI ID" hint="Used to generate UPI payment QR codes on shed bills & gate passes"><Input value={form.upiId} disabled={!editable} onChange={(e) => set("upiId", e.target.value)} placeholder="e.g. himalayacold@upi" className="font-mono" /></Field>
                 <Field label="Default tax rate (%)" required hint="Applied to new invoices where tax is enabled."><Input type="number" min={0} max={100} step="0.01" value={form.defaultTaxRate} disabled={!editable} onChange={(e) => set("defaultTaxRate", e.target.value)} /></Field>
               </div>
               <Field label="Bond terms and conditions"><Textarea rows={5} value={form.bondTerms} disabled={!editable} onChange={(e) => set("bondTerms", e.target.value)} placeholder="Terms printed on the back of potato storage bonds" /></Field>

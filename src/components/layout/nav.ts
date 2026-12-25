@@ -1,6 +1,6 @@
 import {
   Boxes, CalendarRange, CircleDollarSign, FileBarChart2, HandCoins, LayoutDashboard, PackageMinus, PackagePlus, ReceiptText,
-  Settings, ShieldCheck, Snowflake, Truck, Users, UsersRound, Warehouse, Wallet, ScrollText,
+  ScanLine, Settings, ShieldCheck, Snowflake, Truck, Users, UsersRound, Warehouse, Wallet, ScrollText,
   type LucideIcon,
 } from "lucide-react";
 
@@ -17,12 +17,12 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Operations",
     items: [
-      { href: "/farmers", label: "Farmers", icon: Users, permission: "farmers.view", description: "Farmer records and profiles" },
-      { href: "/bonds", label: "Potato Bonds", icon: ScrollText, permission: "bonds.view", description: "Digital storage bonds" },
+      { href: "/bonds", label: "Potato Bonds", icon: ScrollText, permission: "bonds.view", description: "Create & manage potato bonds" },
       { href: "/loading", label: "Loading", icon: PackagePlus, permission: "loading.view", description: "Incoming potato trucks" },
       { href: "/unloading", label: "Unloading & Release", icon: PackageMinus, permission: "unloading.view", description: "Outgoing potato releases" },
-      { href: "/gate", label: "Gate & Trucks", icon: Truck, permission: "gate.view", description: "Gate entry, exit and passes" },
-      { href: "/sheds", label: "Sheds & Chambers", icon: Warehouse, permission: "sheds.view", description: "Storage occupancy" },
+      { href: "/sheds", label: "Sheds & Apply", icon: Warehouse, permission: "sheds.view", description: "Apply for shed & repacking" },
+      { href: "/gate", label: "Gatepass & Trucks", icon: Truck, permission: "gate.view", description: "Gatepass slips and truck register" },
+      { href: "/gate-verify", label: "Gatepass Verify", icon: ScanLine, permission: "gate.view", description: "Scan & verify gate pass QR" },
       { href: "/packets", label: "Packet Inventory", icon: Boxes, permission: "packets.view", description: "Packet-level traceability" },
       { href: "/receipts", label: "Receipts", icon: ReceiptText, permission: "billing.view", description: "All receipts and reprints" },
     ],

@@ -73,7 +73,9 @@ export const locationSchema = z.object({
 });
 
 export const bondSchema = z.object({
-  farmerId: z.coerce.number().int().positive("Select a farmer"),
+  farmerId: optionalId,
+  farmerName: z.string().trim().min(2, "Farmer name is required").max(100).optional(),
+  farmerMobile: optionalText,
   seasonId: z.coerce.number().int().positive("Select a season"),
   variety: z.string().trim().min(2, "Potato variety is required").max(60),
   depositDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Deposit date is required"),
@@ -86,6 +88,8 @@ export const bondSchema = z.object({
   shedId: optionalId,
   chamberId: optionalId,
   locationId: optionalId,
+  shelfLabel: optionalText,
+  vehicleNumber: optionalText,
   remarks: optionalText,
 });
 export const bondUpdateSchema = z.object({
@@ -97,6 +101,8 @@ export const bondUpdateSchema = z.object({
   shedId: optionalId,
   chamberId: optionalId,
   locationId: optionalId,
+  shelfLabel: optionalText,
+  vehicleNumber: optionalText,
 });
 
 export const loadingSchema = z.object({
@@ -144,8 +150,11 @@ export const gateEntrySchema = z.object({
   driverMobile: optionalText,
   purpose: z.enum(["loading", "unloading", "visit", "delivery", "other"]).default("visit"),
   farmerId: optionalId,
+  vendorName: optionalText,
   bondId: optionalId,
   packetCount: z.coerce.number().int().min(0).default(0),
+  billAmount: z.coerce.number().min(0).default(0),
+  paymentStatus: z.enum(["pending", "paid"]).default("pending"),
   securityStaff: optionalText,
   remarks: optionalText,
 });
@@ -295,6 +304,33 @@ export const settingsSchema = z.object({
   email: optionalText,
   gstin: optionalText,
   pan: optionalText,
+  upiId: optionalText,
   defaultTaxRate: z.coerce.number().min(0).max(100),
   bondTerms: optionalText,
+});
+
+export const shedAllocationSchema = z.object({
+  bondId: z.coerce.number().int().positive("Select a bond"),
+  shedId: z.coerce.number().int().positive("Select a shed"),
+  chamberId: optionalId,
+  packetCount: z.coerce.number().int().positive("Packet quantity must be greater than zero"),
+  chargePerPacket: z.coerce.number().min(0).default(0),
+  vendorName: optionalText,
+  vehicleNumber: optionalText,
+  paymentMethod: z.enum(["upi", "cash", "bank_transfer", "cheque", "other"]).default("upi"),
+  markPaid: z.boolean().default(false),
+  upiTxnRef: optionalText,
+  notes: optionalText,
+});
+
+export const shedAllocationCompleteSchema = z.object({
+  vehicleNumber: z.string().trim().min(4, "Truck registration number is required").max(24),
+  driverName: optionalText,
+  driverMobile: optionalText,
+  vendorName: optionalText,
+  packetCount: z.coerce.number().int().positive("Packet quantity must be greater than zero").optional(),
+  billAmount: z.coerce.number().min(0).optional(),
+  paymentStatus: z.enum(["pending", "paid"]).default("pending"),
+  securityStaff: optionalText,
+  remarks: optionalText,
 });

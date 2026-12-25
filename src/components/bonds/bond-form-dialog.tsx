@@ -9,7 +9,7 @@ import { bondSchema } from "@/lib/validations";
 import { apiSend } from "@/lib/api";
 import { refreshApi } from "@/hooks/use-api";
 import { numReg, optNumReg } from "@/hooks/use-list";
-import { useChamberOptions, useFarmerOptions, useLocationOptions, useSeasonOptions, useShedOptions } from "@/hooks/use-options";
+import { useChamberOptions, useLocationOptions, useSeasonOptions, useShedOptions } from "@/hooks/use-options";
 import { FormDialog } from "@/components/shared/form-dialog";
 import { Field, FormSection } from "@/components/shared/form";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
@@ -19,15 +19,13 @@ export type BondCreateResult = { bond: { id: number; bondNumber: string }; invoi
 
 export function BondFormDialog({ open, onOpenChange, initialFarmerId, onSaved }: { open: boolean; onOpenChange: (v: boolean) => void; initialFarmerId?: number | null; onSaved?: (r: BondCreateResult) => void }) {
   const [err, setErr] = React.useState<string | null>(null);
-  const { data: farmers } = useFarmerOptions();
   const { data: seasons } = useSeasonOptions();
   const { data: sheds } = useShedOptions();
   const { register, handleSubmit, reset, watch, setValue, formState: { errors, isSubmitting } } = useForm<Record<string, any>>({
     resolver: zodResolver(bondSchema) as unknown as Resolver<Record<string, any>>,
-    defaultValues: { farmerId: initialFarmerId ?? "", seasonId: "", variety: "", depositDate: toDateStr(), packetCount: "", packetWeightKg: 50, storageRate: "", discount: 0, advanceAmount: 0, advanceMethod: "cash", shedId: "", chamberId: "", locationId: "", remarks: "" },
+    defaultValues: { farmerName: "", farmerMobile: "", seasonId: "", variety: "", depositDate: toDateStr(), packetCount: "", packetWeightKg: 50, storageRate: "", discount: 0, advanceAmount: 0, advanceMethod: "cash", shedId: "", chamberId: "", locationId: "", shelfLabel: "", vehicleNumber: "", remarks: "" },
   });
 
-  const farmerId = watch("farmerId");
   const seasonId = watch("seasonId");
   const shedId = watch("shedId");
   const chamberId = watch("chamberId");
@@ -43,8 +41,8 @@ export function BondFormDialog({ open, onOpenChange, initialFarmerId, onSaved }:
     setErr(null);
     const current = seasons?.find((s) => s.isCurrent) ?? seasons?.find((s) => s.status === "active") ?? seasons?.[0];
     reset({
-      farmerId: initialFarmerId ?? "", seasonId: current?.id ?? "", variety: "", depositDate: toDateStr(), packetCount: "", packetWeightKg: 50,
-      storageRate: current?.storageRatePerPacket ?? "", discount: 0, advanceAmount: 0, advanceMethod: "cash", shedId: "", chamberId: "", locationId: "", remarks: "",
+      farmerId: initialFarmerId || undefined, farmerName: "", farmerMobile: "", seasonId: current?.id ?? "", variety: "", depositDate: toDateStr(), packetCount: "", packetWeightKg: 50,
+      storageRate: current?.storageRatePerPacket ?? "", discount: 0, advanceAmount: 0, advanceMethod: "cash", shedId: "", chamberId: "", locationId: "", shelfLabel: "", vehicleNumber: "", remarks: "",
     });
   }, [open, initialFarmerId, seasons, reset]);
 
@@ -57,7 +55,7 @@ export function BondFormDialog({ open, onOpenChange, initialFarmerId, onSaved }:
   const onSubmit = handleSubmit(async (values) => {
     setErr(null);
     try {
-      const payload = { ...values, farmerId: Number(values.farmerId), seasonId: Number(values.seasonId), shedId: values.shedId || null, chamberId: values.chamberId || null, locationId: values.locationId || null };
+      const payload = { ...values, farmerId: initialFarmerId || null, seasonId: Number(values.seasonId), shedId: values.shedId || null, chamberId: values.chamberId || null, locationId: values.locationId || null };
       const res = await apiSend<BondCreateResult>("/api/bonds", "POST", payload);
       toast.success(`Bond ${res.bond.bondNumber} created`, { description: res.invoice ? "Invoice and deposit receipt are generated." : undefined });
       await refreshApi("/api/bonds", "/api/invoices", "/api/farmers", "/api/packets", "/api/dashboard", "/api/receipts");
@@ -73,10 +71,19 @@ export function BondFormDialog({ open, onOpenChange, initialFarmerId, onSaved }:
 
   return (
     <FormDialog open={open} onOpenChange={onOpenChange} title="Create potato bond" description="Register a farmer's potato deposit. Numbering, invoice and deposit receipt are generated automatically." onSubmit={onSubmit} loading={isSubmitting} submitLabel="Create bond" wide error={err}>
-      <FormSection title="Farmer & deposit">
+      <FormSection title="Bond, farmer & truck details">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Farmer" required error={E("farmerId")}>
-            <SelectNative {...register("farmerId", numReg)} disabled={Boolean(initialFarmerId)}><option value="">Select farmer</option>{(farmers ?? []).map((f) => <option key={f.id} value={f.id}>{f.name} · {f.code} · {f.mobile}</option>)}</SelectNative>
+          <Field label="Farmer name" required error={E("farmerName")}>
+            <Input placeholder="e.g. Ramesh Kumar" {...register("farmerName")} />
+          </Field>
+          <Field label="Farmer mobile (optional)" error={E("farmerMobile")}>
+            <Input placeholder="10-digit mobile" {...register("farmerMobile")} />
+          </Field>
+          <Field label="Truck number" error={E("vehicleNumber")}>
+            <Input placeholder="e.g. UP25AB1234" className="uppercase font-mono" {...register("vehicleNumber")} />
+          </Field>
+          <Field label="Room / Shelf number" error={E("shelfLabel")}>
+            <Input placeholder="e.g. Room 2 / Shelf A-12" {...register("shelfLabel")} />
           </Field>
           <Field label="Season" required error={E("seasonId")}>
             <SelectNative {...register("seasonId", numReg)}><option value="">Select season</option>{(seasons ?? []).map((s) => <option key={s.id} value={s.id} disabled={s.status === "closed"}>{s.name}{s.status === "closed" ? " (closed)" : s.isCurrent ? " · current" : ""}</option>)}</SelectNative>
@@ -109,6 +116,12 @@ export function BondFormDialog({ open, onOpenChange, initialFarmerId, onSaved }:
             <SelectNative {...register("locationId", optNumReg)} disabled={!chamberId}>
               <option value="">Not allocated</option>{locations.map((l) => <option key={l.id} value={l.id}>Floor {l.floor} · Row {l.rowLabel}</option>)}
             </SelectNative>
+          </Field>
+          <Field label="Shelf / Rack" error={E("shelfLabel")}>
+            <Input placeholder="e.g. Shelf A-12" {...register("shelfLabel")} />
+          </Field>
+          <Field label="Truck number" error={E("vehicleNumber")}>
+            <Input placeholder="e.g. UP25AB1234" className="uppercase font-mono" {...register("vehicleNumber")} />
           </Field>
         </div>
       </FormSection>

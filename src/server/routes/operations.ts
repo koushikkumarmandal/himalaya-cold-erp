@@ -12,6 +12,7 @@ import {
   payments,
   receipts,
   seasons,
+  shedAllocations,
   sheds,
   storageLocations,
   trucks,
@@ -30,11 +31,21 @@ import {
   transferPackets,
 } from "@/server/services/inventory";
 import {
+  buildUpiUri,
+  cancelShedAllocation,
+  completeRepackAndGenerateGatePass,
+  createShedAllocation,
+  markShedAllocationPaid,
+} from "@/server/services/shed-allocations";
+import { getSettings } from "@/server/services/core";
+import {
   bondSchema,
   bondUpdateSchema,
   gateEntrySchema,
   loadingSchema,
   packetMarkSchema,
+  shedAllocationCompleteSchema,
+  shedAllocationSchema,
   transferSchema,
   unloadingSchema,
 } from "@/lib/validations";
@@ -356,11 +367,51 @@ async function handleUnloading(ctx: RouteContext) {
   throw new AppError(405, "Method not allowed");
 }
 
+async function gateDetailByWhere(db: RouteContext["db"], where: ReturnType<typeof eq> | ReturnType<typeof or>) {
+  const [row] = await db
+    .select({
+      gate: gateEntries,
+      farmerName: farmers.fullName,
+      farmerCode: farmers.farmerCode,
+      farmerMobile: farmers.mobile,
+      bondNumber: bonds.bondNumber,
+      bondVariety: bonds.variety,
+      bondPackets: bonds.packetCount,
+    })
+    .from(gateEntries)
+    .leftJoin(farmers, eq(gateEntries.farmerId, farmers.id))
+    .leftJoin(bonds, eq(gateEntries.bondId, bonds.id))
+    .where(where)
+    .limit(1);
+  if (!row) return null;
+  const settings = await getSettings(db);
+  const bill = Number(row.gate.billAmount ?? 0);
+  const upiUri = buildUpiUri({
+    upiId: settings.upiId,
+    payeeName: settings.companyName,
+    amount: bill,
+    note: `${row.gate.gateNumber} ${row.gate.vehicleNumber}`,
+  });
+  return { ...row, upiUri, companyUpiId: settings.upiId };
+}
+
 /* --------------------------------- Gate --------------------------------- */
 async function handleGate(ctx: RouteContext) {
   const { db, method, path, params, req } = ctx;
   if (method === "GET") {
     await requirePerm("gate.view");
+    if (path[1] === "lookup") {
+      const raw = (params.get("code") ?? "").trim();
+      if (!raw) throw new AppError(400, "Enter or scan a gate pass QR code or gate number");
+      const cleaned = raw.replace(/^COLDERP\|GATE\|/i, "").split("|")[0].trim();
+      const numId = /^\d+$/.test(cleaned) ? Number(cleaned) : 0;
+      const where = numId
+        ? or(eq(gateEntries.id, numId), eq(gateEntries.gateNumber, cleaned))
+        : eq(gateEntries.gateNumber, cleaned.toUpperCase());
+      const detail = await gateDetailByWhere(db, where);
+      if (!detail) throw new AppError(404, `No gate pass found for "${cleaned}"`);
+      return jsonData(detail);
+    }
     const { page, pageSize, offset } = pagination(params, 20);
     const q = params.get("q")?.trim();
     const status = params.get("status");
@@ -386,13 +437,18 @@ async function handleGate(ctx: RouteContext) {
         farmerId: gateEntries.farmerId,
         farmerName: farmers.fullName,
         farmerCode: farmers.farmerCode,
+        vendorName: gateEntries.vendorName,
         bondId: gateEntries.bondId,
         bondNumber: bonds.bondNumber,
         packetCount: gateEntries.packetCount,
+        billAmount: gateEntries.billAmount,
+        paymentStatus: gateEntries.paymentStatus,
         securityStaff: gateEntries.securityStaff,
         entryAt: gateEntries.entryAt,
         exitAt: gateEntries.exitAt,
         status: gateEntries.status,
+        verificationStatus: gateEntries.verificationStatus,
+        verifiedAt: gateEntries.verifiedAt,
         remarks: gateEntries.remarks,
       })
       .from(gateEntries)
@@ -445,11 +501,15 @@ async function handleGate(ctx: RouteContext) {
           driverMobile: input.driverMobile || null,
           purpose: input.purpose,
           farmerId: input.farmerId || null,
+          vendorName: input.vendorName || null,
           bondId: input.bondId || null,
           packetCount: input.packetCount,
+          billAmount: input.billAmount ?? 0,
+          paymentStatus: input.paymentStatus ?? "pending",
           securityStaff: input.securityStaff || actor.name,
           entryAt: new Date(),
           status: "inside",
+          verificationStatus: "pending",
           remarks: input.remarks || null,
           createdBy: actor.id,
         })
@@ -478,6 +538,41 @@ async function handleGate(ctx: RouteContext) {
       link: "/gate",
     });
     return jsonData(updated);
+  }
+
+  if (method === "POST" && path[1] && path[2] === "verify") {
+    const actor = await requirePerm("gate.manage");
+    const id = idFrom(path[1], "gate entry");
+    const [entry] = await db.select().from(gateEntries).where(eq(gateEntries.id, id)).for("update");
+    if (!entry) throw new AppError(404, "Gate pass not found");
+    if (entry.verificationStatus === "verified") {
+      const detail = await gateDetailByWhere(db, eq(gateEntries.id, id));
+      return jsonData(detail);
+    }
+    await db
+      .update(gateEntries)
+      .set({
+        verificationStatus: "verified",
+        verifiedAt: new Date(),
+        verifiedBy: actor.id,
+      })
+      .where(eq(gateEntries.id, id));
+    await logAudit(
+      db,
+      actor,
+      "verify",
+      "gate",
+      id,
+      `Verified gate pass ${entry.gateNumber} for truck ${entry.vehicleNumber} (${entry.packetCount} packets)`,
+    );
+    await notify(db, {
+      title: "Gate pass verified",
+      message: `Gate pass ${entry.gateNumber} (${entry.vehicleNumber}) verified by ${actor.name}.`,
+      type: "success",
+      link: "/gate-verify",
+    });
+    const detail = await gateDetailByWhere(db, eq(gateEntries.id, id));
+    return jsonData(detail);
   }
   throw new AppError(405, "Method not allowed");
 }
@@ -649,7 +744,79 @@ async function handlePackets(ctx: RouteContext) {
   throw new AppError(405, "Method not allowed");
 }
 
-export const OPERATIONS_RESOURCES = new Set(["bonds", "loading", "unloading", "gate", "trucks", "packets"]);
+async function handleShedAllocations(ctx: RouteContext) {
+  const { db, method, path, params, req } = ctx;
+  if (method === "GET") {
+    await requirePerm("sheds.view");
+    const status = params.get("status");
+    const shedId = Number(params.get("shedId") ?? 0);
+    const conds = [];
+    if (status && status !== "all") conds.push(eq(shedAllocations.status, status));
+    if (shedId) conds.push(eq(shedAllocations.shedId, shedId));
+    const where = conds.length ? and(...conds) : undefined;
+    const rows = await db
+      .select({
+        allocation: shedAllocations,
+        bondNumber: bonds.bondNumber,
+        variety: bonds.variety,
+        bondPacketCount: bonds.packetCount,
+        farmerName: farmers.fullName,
+        farmerCode: farmers.farmerCode,
+        farmerMobile: farmers.mobile,
+        shedCode: sheds.code,
+        shedName: sheds.name,
+        chamberCode: chambers.code,
+        gateNumber: gateEntries.gateNumber,
+        gateVerificationStatus: gateEntries.verificationStatus,
+        receiptId: sql<number | null>`(select r.id from receipts r where r.bond_id = shed_allocations.bond_id and (r.metadata->>'shedAllocationId')::int = shed_allocations.id order by r.id desc limit 1)`,
+        receiptNumber: sql<string | null>`(select r.receipt_number from receipts r where r.bond_id = shed_allocations.bond_id and (r.metadata->>'shedAllocationId')::int = shed_allocations.id order by r.id desc limit 1)`,
+      })
+      .from(shedAllocations)
+      .innerJoin(bonds, eq(shedAllocations.bondId, bonds.id))
+      .innerJoin(farmers, eq(shedAllocations.farmerId, farmers.id))
+      .innerJoin(sheds, eq(shedAllocations.shedId, sheds.id))
+      .leftJoin(chambers, eq(shedAllocations.chamberId, chambers.id))
+      .leftJoin(gateEntries, eq(shedAllocations.gateEntryId, gateEntries.id))
+      .where(where)
+      .orderBy(desc(shedAllocations.id));
+    const settings = await getSettings(db);
+    const enriched = rows.map((r) => ({
+      ...r,
+      upiUri: buildUpiUri({
+        upiId: settings.upiId,
+        payeeName: settings.companyName,
+        amount: Number(r.allocation.totalCharges),
+        note: `${r.allocation.allocationNumber} ${r.bondNumber}`,
+      }),
+    }));
+    return jsonData({ rows: enriched, companyUpiId: settings.upiId ?? null, companyName: settings.companyName });
+  }
+  if (method === "POST" && !path[1]) {
+    const actor = await requirePerm("sheds.manage");
+    const input = await parseBody(req, shedAllocationSchema);
+    return jsonData(await createShedAllocation(db, actor, { ...input, chamberId: input.chamberId || null }), 201);
+  }
+  if (method === "POST" && path[1] && path[2] === "pay") {
+    const actor = await requirePerm("sheds.manage");
+    const id = idFrom(path[1], "shed allocation");
+    const body = (await req.json().catch(() => ({}))) as { paymentMethod?: string; upiTxnRef?: string };
+    return jsonData(await markShedAllocationPaid(db, actor, id, body));
+  }
+  if (method === "POST" && path[1] && path[2] === "complete") {
+    const actor = await requirePerm("sheds.manage");
+    const id = idFrom(path[1], "shed allocation");
+    const input = await parseBody(req, shedAllocationCompleteSchema);
+    return jsonData(await completeRepackAndGenerateGatePass(db, actor, id, input));
+  }
+  if (method === "POST" && path[1] && path[2] === "cancel") {
+    const actor = await requirePerm("sheds.manage");
+    const id = idFrom(path[1], "shed allocation");
+    return jsonData(await cancelShedAllocation(db, actor, id));
+  }
+  throw new AppError(405, "Method not allowed");
+}
+
+export const OPERATIONS_RESOURCES = new Set(["bonds", "loading", "unloading", "gate", "trucks", "packets", "shed-allocations"]);
 
 export async function handleOperations(ctx: RouteContext) {
   switch (ctx.path[0]) {
@@ -659,6 +826,7 @@ export async function handleOperations(ctx: RouteContext) {
     case "gate": return handleGate(ctx);
     case "trucks": return handleTrucks(ctx);
     case "packets": return handlePackets(ctx);
+    case "shed-allocations": return handleShedAllocations(ctx);
     default: throw new AppError(404, "API route not found");
   }
 }

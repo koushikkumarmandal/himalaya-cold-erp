@@ -668,14 +668,27 @@ export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "t
   const c = company(st);
   const statusLabel = STATUS_LABELS[gate.status] ?? gate.status;
   const purposeLabel = gate.purpose.charAt(0).toUpperCase() + gate.purpose.slice(1);
+  const billAmount = Number(gate.billAmount ?? 0);
+  const partyLabel = gate.vendorName
+    ? row.farmerName && gate.vendorName !== row.farmerName
+      ? `${gate.vendorName} (Farmer: ${row.farmerName})`
+      : gate.vendorName
+    : row.farmerName
+      ? `${row.farmerName} (${row.farmerCode})`
+      : "-";
+  const upiUri =
+    billAmount > 0 && st?.upiId
+      ? `upi://pay?pa=${encodeURIComponent(st.upiId)}&pn=${encodeURIComponent(c.name.slice(0, 50))}&am=${billAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`${gate.gateNumber} ${gate.vehicleNumber}`)}`
+      : null;
 
   if (format === "thermal") {
-    const { doc, fonts: f } = await initDoc(`Gate Pass ${gate.gateNumber}`, "Gate pass", [226, 620]);
-    const page = doc.addPage([226, 620]);
+    const H = upiUri ? 720 : 650;
+    const { doc, fonts: f } = await initDoc(`Gate Pass ${gate.gateNumber}`, "Gate pass", [226, H]);
+    const page = doc.addPage([226, H]);
     const W = 226;
     const cx = 14;
     const cw = W - 28;
-    let y = 592;
+    let y = H - 28;
     T(page, c.name, cx, y, 12.5, f.bold, C.navy, { align: "center", width: cw });
     y -= 12;
     T(page, c.tagline, cx, y, 6.3, f.regular, C.slate, { align: "center", width: cw });
@@ -697,8 +710,10 @@ export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "t
     addPair("Vehicle", gate.vehicleNumber);
     addPair("Driver", `${gate.driverName || "-"}  ·  ${gate.driverMobile || "-"}`);
     addPair("Purpose of entry", `${purposeLabel}${gate.packetCount ? ` · ${gate.packetCount} packets` : ""}`);
-    addPair("Farmer", row.farmerName ? `${row.farmerName} (${row.farmerCode})` : "-");
+    addPair("Farmer / Vendor", partyLabel);
     if (row.bondNumber) addPair("Bond reference", row.bondNumber);
+    if (billAmount > 0) addPair("Bill charges", `Rs. ${billAmount.toFixed(2)} (${(gate.paymentStatus ?? "pending").toUpperCase()})`);
+    addPair("Verification", gate.verificationStatus === "verified" ? "VERIFIED" : "PENDING VERIFICATION");
     addPair("Entry", formatDateTime(gate.entryAt));
     addPair("Exit", gate.exitAt ? formatDateTime(gate.exitAt) : "Not exited yet");
     addPair("Security staff", gate.securityStaff || "-");
@@ -706,8 +721,18 @@ export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "t
     dashed(page, y, cx, W - cx, C.slate);
     y -= 12;
     const qr = await qrImage(doc, `COLDERP|GATE|${gate.gateNumber}`);
-    page.drawImage(qr, { x: (W - 52) / 2, y: y - 52, width: 52, height: 52 });
-    y -= 60;
+    if (upiUri) {
+      const upiQr = await qrImage(doc, upiUri);
+      page.drawImage(qr, { x: cx + 12, y: y - 56, width: 56, height: 56 });
+      page.drawImage(upiQr, { x: W - cx - 68, y: y - 56, width: 56, height: 56 });
+      y -= 64;
+      T(page, "GATE PASS QR", cx + 8, y, 5.5, f.bold, C.navy, { align: "center", width: 64 });
+      T(page, "SCAN TO PAY UPI", W - cx - 72, y, 5.5, f.bold, C.blue, { align: "center", width: 64 });
+      y -= 12;
+    } else {
+      page.drawImage(qr, { x: (W - 52) / 2, y: y - 52, width: 52, height: 52 });
+      y -= 60;
+    }
     T(page, "Authorised Gate Security", cx, y, 7, f.bold, C.navy, { align: "center", width: cw });
     y -= 11;
     T(page, "Vehicle must carry this gate pass at exit.", cx, y, 5.8, f.regular, C.slate, { align: "center", width: cw });
@@ -740,12 +765,20 @@ export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "t
   T(page, gate.gateNumber, qrX, y - 106, 6.8, f.bold, C.navy, { align: "center", width: 112 });
   y -= 130;
 
-  box(page, 40, y - 76, W - 80, 76, C.light);
-  T(page, "FARMER & BOND REFERENCE", 54, y - 17, 6.8, f.bold, C.blue);
-  T(page, row.farmerName ? `${row.farmerName} (${row.farmerCode})` : "Not linked to a farmer", 54, y - 37, 12, f.bold, C.navy);
+  box(page, 40, y - 92, upiUri ? W - 80 - 122 : W - 80, 92, C.light);
+  T(page, "FARMER / VENDOR, BOND & CHARGES", 54, y - 17, 6.8, f.bold, C.blue);
+  T(page, partyLabel, 54, y - 37, 11.5, f.bold, C.navy);
   T(page, `Mobile: ${row.farmerMobile || "-"}   ·   Bond: ${row.bondNumber || "-"}`, 54, y - 54, 8.6, f.regular, C.ink);
-  T(page, gate.remarks ? `Remarks: ${gate.remarks}` : "No remarks recorded.", 54, y - 68, 8.2, f.regular, C.slate, { maxWidth: W - 110 });
-  y -= 104;
+  T(page, `Bill Charges: Rs. ${billAmount.toFixed(2)} (${(gate.paymentStatus ?? "pending").toUpperCase()})   ·   Gate Verify: ${gate.verificationStatus === "verified" ? "VERIFIED" : "PENDING"}`, 54, y - 69, 8.4, f.bold, gate.verificationStatus === "verified" ? C.green : C.navy);
+  T(page, gate.remarks ? `Remarks: ${gate.remarks}` : "No remarks recorded.", 54, y - 83, 8.0, f.regular, C.slate, { maxWidth: upiUri ? W - 220 : W - 110 });
+  if (upiUri) {
+    const upiQr = await qrImage(doc, upiUri);
+    const upiX = 40 + (W - 80 - 122) + 10;
+    box(page, upiX, y - 92, 112, 92, C.white);
+    page.drawImage(upiQr, { x: upiX + 20, y: y - 74, width: 72, height: 72 });
+    T(page, `UPI PAY Rs.${billAmount.toFixed(0)}`, upiX, y - 86, 6.4, f.bold, C.blue, { align: "center", width: 112 });
+  }
+  y -= 114;
 
   T(page, "GATE INSTRUCTIONS", 40, y, 8, f.bold, C.blue);
   y = paragraph(

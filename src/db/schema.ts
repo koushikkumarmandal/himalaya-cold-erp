@@ -113,6 +113,7 @@ export const companySettings = pgTable("company_settings", {
   email: text("email").default("accounts@himalayacold.in"),
   gstin: text("gstin").default("09ABCDE1234F1Z5"),
   pan: text("pan").default("ABCDE1234F"),
+  upiId: text("upi_id").default("himalayacold@upi"),
   defaultTaxRate: numeric("default_tax_rate", { precision: 5, scale: 2, mode: "number" }).default(0).notNull(),
   currency: text("currency").default("INR").notNull(),
   bondTerms: text("bond_terms").default(
@@ -268,6 +269,8 @@ export const bonds = pgTable(
     shedId: integer("shed_id").references(() => sheds.id),
     chamberId: integer("chamber_id").references(() => chambers.id),
     locationId: integer("location_id").references(() => storageLocations.id),
+    shelfLabel: text("shelf_label"),
+    vehicleNumber: text("vehicle_number"),
     status: text("status").$type<BondStatus>().default("pending").notNull(),
     qrCode: text("qr_code"),
     remarks: text("remarks"),
@@ -501,12 +504,18 @@ export const gateEntries = pgTable(
     driverMobile: text("driver_mobile"),
     purpose: text("purpose").default("loading").notNull(),
     farmerId: integer("farmer_id").references(() => farmers.id),
+    vendorName: text("vendor_name"),
     bondId: integer("bond_id").references(() => bonds.id),
     packetCount: integer("packet_count").default(0).notNull(),
+    billAmount: money("bill_amount").default(0).notNull(),
+    paymentStatus: text("payment_status").default("pending").notNull(),
     securityStaff: text("security_staff"),
     entryAt: timestamp("entry_at", { withTimezone: true }).defaultNow().notNull(),
     exitAt: timestamp("exit_at", { withTimezone: true }),
     status: text("status").default("inside").notNull(),
+    verificationStatus: text("verification_status").default("pending").notNull(),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }),
+    verifiedBy: integer("verified_by").references(() => users.id),
     remarks: text("remarks"),
     createdBy: integer("created_by").references(() => users.id),
     createdAt: createdAt(),
@@ -841,6 +850,42 @@ export const auditLogs = pgTable(
   (t) => [index("audit_logs_module_idx").on(t.module), index("audit_logs_date_idx").on(t.createdAt)],
 );
 
+export const shedAllocations = pgTable(
+  "shed_allocations",
+  {
+    id: serial("id").primaryKey(),
+    allocationNumber: text("allocation_number").notNull().unique(),
+    bondId: integer("bond_id").notNull().references(() => bonds.id),
+    farmerId: integer("farmer_id").notNull().references(() => farmers.id),
+    shedId: integer("shed_id").notNull().references(() => sheds.id),
+    chamberId: integer("chamber_id").references(() => chambers.id),
+    packetCount: integer("packet_count").notNull(),
+    chargePerPacket: money("charge_per_packet").default(0).notNull(),
+    totalCharges: money("total_charges").default(0).notNull(),
+    paymentMethod: text("payment_method").default("upi").notNull(),
+    paymentStatus: text("payment_status").default("pending").notNull(),
+    upiTxnRef: text("upi_txn_ref"),
+    status: text("status").default("reserved").notNull(),
+    vendorName: text("vendor_name"),
+    vehicleNumber: text("vehicle_number"),
+    gateEntryId: integer("gate_entry_id").references(() => gateEntries.id),
+    notes: text("notes"),
+    allocatedBy: integer("allocated_by").references(() => users.id),
+    allocatedAt: timestamp("allocated_at", { withTimezone: true }).defaultNow().notNull(),
+    repackedAt: timestamp("repacked_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("shed_alloc_bond_idx").on(t.bondId),
+    index("shed_alloc_shed_idx").on(t.shedId),
+    index("shed_alloc_status_idx").on(t.status),
+    check("shed_alloc_packet_check", sql`${t.packetCount} > 0`),
+    check("shed_alloc_status_check", sql`${t.status} in ('reserved','repacking','completed','cancelled')`),
+  ],
+);
+
+export type ShedAllocation = typeof shedAllocations.$inferSelect;
 export type Role = typeof roles.$inferSelect;
 export type User = typeof users.$inferSelect;
 export type Farmer = typeof farmers.$inferSelect;
