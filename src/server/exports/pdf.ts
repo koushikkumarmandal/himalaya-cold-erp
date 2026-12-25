@@ -2,7 +2,7 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf
 import QRCode from "qrcode";
 import { eq } from "drizzle-orm";
 import type { DB } from "@/db";
-import { bonds, companySettings, farmers, gateEntries, invoiceItems, invoices, payments, receipts, seasons, sheds, chambers } from "@/db/schema";
+import { bondClaims, bonds, companySettings, farmers, gateEntries, gatepassBonds, gatepasses, invoiceItems, invoices, payments, receipts, seasons, shedAllocations, sheds, chambers, users } from "@/db/schema";
 import { AppError } from "@/server/errors";
 import type { ReportResult } from "@/server/queries/reports";
 import { formatDate, formatDateTime, inr } from "@/lib/dates";
@@ -31,15 +31,15 @@ const A4L: [number, number] = [841.89, 595.28];
 /** pdf-lib standard fonts use WinAnsi; replace characters outside that set. */
 function safe(value: unknown): string {
   return String(value ?? "")
-    .replace(/₹/g, "Rs. ")
-    .replace(/[–—]/g, "-")
-    .replace(/[’‘]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/[•]/g, "-")
+    .replace(/â‚¹/g, "Rs. ")
+    .replace(/[â€“â€”]/g, "-")
+    .replace(/[â€™â€˜]/g, "'")
+    .replace(/[â€œâ€]/g, '"')
+    .replace(/[â€¢]/g, "-")
     .replace(/[^\x00-\xFF]/g, "?");
 }
 
-const money = (n: number | string | null | undefined) => inr(Number(n ?? 0), 2).replace("₹", "Rs. ");
+const money = (n: number | string | null | undefined) => inr(Number(n ?? 0), 2).replace("â‚¹", "Rs. ");
 
 function formatVal(value: unknown, format?: string): string {
   if (value === null || value === undefined) return "-";
@@ -264,7 +264,7 @@ export async function buildBondPdf(db: DB, bondId: number): Promise<Uint8Array> 
   const { doc, fonts: f } = await initDoc(`Potato Storage Bond ${bond.bondNumber}`, "Potato storage bond");
   const page = doc.addPage(A4);
   const W = page.getWidth();
-  const y0 = drawA4Header(page, f, st, "POTATO STORAGE BOND", `Bond No. ${bond.bondNumber}  ·  Season ${season.name}`);
+  const y0 = drawA4Header(page, f, st, "POTATO STORAGE BOND", `Bond No. ${bond.bondNumber}  Â·  Season ${season.name}`);
   const qr = await qrImage(doc, bond.qrCode || `COLDERP|BOND|${bond.bondNumber}`);
 
   // Farmer card
@@ -274,11 +274,11 @@ export async function buildBondPdf(db: DB, bondId: number): Promise<Uint8Array> 
   box(page, 40, cardTop - cardH, farmerW, cardH, C.light);
   T(page, "FARMER / BOND HOLDER", 52, cardTop - 17, 6.8, f.bold, C.blue);
   T(page, farmer.fullName, 52, cardTop - 35, 13, f.bold, C.navy, { maxWidth: farmerW - 24 });
-  T(page, `Farmer ID: ${farmer.farmerCode}   ·   Mobile: ${farmer.mobile}${farmer.altMobile ? ` / ${farmer.altMobile}` : ""}`, 52, cardTop - 51, 8, f.regular, C.ink, { maxWidth: farmerW - 24 });
+  T(page, `Farmer ID: ${farmer.farmerCode}   Â·   Mobile: ${farmer.mobile}${farmer.altMobile ? ` / ${farmer.altMobile}` : ""}`, 52, cardTop - 51, 8, f.regular, C.ink, { maxWidth: farmerW - 24 });
   if (farmer.fatherName) T(page, `Father's name: ${farmer.fatherName}`, 52, cardTop - 64, 8, f.regular, C.ink);
   T(page, `${farmer.address || [farmer.village, farmer.district].filter(Boolean).join(", ") || "-"}`, 52, cardTop - 78, 7.8, f.regular, C.slate, { maxWidth: farmerW - 24 });
-  T(page, `${[farmer.village, farmer.postOffice && `PO ${farmer.postOffice}`, farmer.policeStation && `PS ${farmer.policeStation}`, farmer.district, farmer.state, farmer.pinCode].filter(Boolean).join(" · ")}`, 52, cardTop - 91, 7.3, f.regular, C.slate, { maxWidth: farmerW - 24 });
-  T(page, `Bank: ${farmer.bankName || "-"}${farmer.accountNumber ? ` · A/c ${farmer.accountNumber}` : ""}${farmer.ifscCode ? ` · ${farmer.ifscCode}` : ""}`, 52, cardTop - 105, 7.3, f.regular, C.slate, { maxWidth: farmerW - 24 });
+  T(page, `${[farmer.village, farmer.postOffice && `PO ${farmer.postOffice}`, farmer.policeStation && `PS ${farmer.policeStation}`, farmer.district, farmer.state, farmer.pinCode].filter(Boolean).join(" Â· ")}`, 52, cardTop - 91, 7.3, f.regular, C.slate, { maxWidth: farmerW - 24 });
+  T(page, `Bank: ${farmer.bankName || "-"}${farmer.accountNumber ? ` Â· A/c ${farmer.accountNumber}` : ""}${farmer.ifscCode ? ` Â· ${farmer.ifscCode}` : ""}`, 52, cardTop - 105, 7.3, f.regular, C.slate, { maxWidth: farmerW - 24 });
 
   // QR card
   const qrX = 40 + farmerW + 10;
@@ -296,7 +296,7 @@ export async function buildBondPdf(db: DB, bondId: number): Promise<Uint8Array> 
   infoBox(page, f, 40 + (boxW + 6) * 2, row1Top, boxW, "Potato Variety", bond.variety);
   infoBox(page, f, 40 + (boxW + 6) * 3, row1Top, boxW, "Bond Status", STATUS_LABELS[bond.status] ?? bond.status, { accent: true });
   infoBox(page, f, 40, row2Top, boxW, "Storage Season", season.name);
-  infoBox(page, f, 40 + boxW + 6, row2Top, boxW, "Packet Quantity", `${bond.packetCount} packets × ${Number(bond.packetWeightKg)} kg`);
+  infoBox(page, f, 40 + boxW + 6, row2Top, boxW, "Packet Quantity", `${bond.packetCount} packets Ã— ${Number(bond.packetWeightKg)} kg`);
   infoBox(page, f, 40 + (boxW + 6) * 2, row2Top, boxW, "Total Weight", `${Number(bond.totalWeightKg).toLocaleString("en-IN")} kg`);
   infoBox(page, f, 40 + (boxW + 6) * 3, row2Top, boxW, "Storage Location", `${placement}${bond.locationId ? "" : ""}`);
 
@@ -314,7 +314,7 @@ export async function buildBondPdf(db: DB, bondId: number): Promise<Uint8Array> 
   });
   y -= headerH;
   const chargeRows: [string, string, string][] = [
-    ["Potato storage charges", `${bond.packetCount} packets × Rs. ${Number(bond.storageRate).toFixed(2)}`, money(bond.storageCharges)],
+    ["Potato storage charges", `${bond.packetCount} packets Ã— Rs. ${Number(bond.storageRate).toFixed(2)}`, money(bond.storageCharges)],
     ["Less: discount / concession", "Approved adjustment", `- ${money(bond.discount)}`],
     ...(inv ? [["GST / applicable tax", `${Number(inv.taxRate).toFixed(2)}%`, money(inv.taxAmount)] as [string, string, string]] : []),
     ["Invoice total", inv?.invoiceNumber ?? "-", money(inv?.totalAmount ?? Number(bond.storageCharges) - Number(bond.discount))],
@@ -353,13 +353,12 @@ export async function buildBondPdf(db: DB, bondId: number): Promise<Uint8Array> 
   T(page, "Farmer / Authorised Representative", 40, sigY + 11, 7.5, f.regular, C.slate);
   solid(page, sigY + 22, W - 210, W - 40, C.slate, 0.8);
   T(page, "For " + company(st).name, W - 210, sigY + 11, 7.5, f.regular, C.slate);
-  T(page, `Place: ${farmer.district || "Bareilly"}  ·  Date: ${formatDate(bond.depositDate)}`, 40, sigY - 4, 7, f.regular, C.slate);
+  T(page, `Place: ${farmer.district || "Bareilly"}  Â·  Date: ${formatDate(bond.depositDate)}`, 40, sigY - 4, 7, f.regular, C.slate);
   T(page, "This bond is governed by the terms printed above and the records of the cold storage.", 40, 44, 6.5, f.regular, C.slate);
 
-  addFooters(doc, f, `Bond ${bond.bondNumber} · ${farmer.fullName} · Season ${season.name}`);
+  addFooters(doc, f, `Bond ${bond.bondNumber} Â· ${farmer.fullName} Â· Season ${season.name}`);
   return doc.save();
 }
-
 /* ============================= RECEIPT PDF ============================== */
 export async function buildReceiptPdf(db: DB, receiptId: number, format: "a4" | "thermal" = "a4"): Promise<Uint8Array> {
   const [receipt] = await db.select().from(receipts).where(eq(receipts.id, receiptId)).limit(1);
@@ -467,13 +466,13 @@ export async function buildReceiptPdf(db: DB, receiptId: number, format: "a4" | 
   box(page, 40, y - 92, innerW, 92, C.light);
   T(page, "RECEIVED WITH THANKS FROM", 54, y - 17, 6.5, f.bold, C.blue);
   T(page, farmer?.fullName ?? "Walk-in / Other", 54, y - 36, 14, f.bold, C.navy);
-  T(page, `Farmer ID: ${farmer?.farmerCode ?? "-"}   ·   Mobile: ${farmer?.mobile ?? "-"}`, 54, y - 52, 8.2, f.regular, C.ink);
+  T(page, `Farmer ID: ${farmer?.farmerCode ?? "-"}   Â·   Mobile: ${farmer?.mobile ?? "-"}`, 54, y - 52, 8.2, f.regular, C.ink);
   T(page, `${farmer?.address || [farmer?.village, farmer?.postOffice, farmer?.district, farmer?.state, farmer?.pinCode].filter(Boolean).join(", ") || "-"}`, 54, y - 66, 7.8, f.regular, C.slate, { maxWidth: innerW - 210 });
-  T(page, farmer?.bankName ? `Bank: ${farmer.bankName}${farmer.accountNumber ? ` · A/c ${farmer.accountNumber}` : ""}` : "", 54, y - 80, 7.5, f.regular, C.slate);
+  T(page, farmer?.bankName ? `Bank: ${farmer.bankName}${farmer.accountNumber ? ` Â· A/c ${farmer.accountNumber}` : ""}` : "", 54, y - 80, 7.5, f.regular, C.slate);
   if (bond) {
     T(page, `BOND DETAILS`, W - 210, y - 17, 6.5, f.bold, C.blue);
     T(page, bond.bondNumber, W - 210, y - 34, 10.5, f.bold, C.navy);
-    T(page, `${bond.variety}  ·  ${bond.packetCount} packets`, W - 210, y - 49, 8, f.regular, C.ink);
+    T(page, `${bond.variety}  Â·  ${bond.packetCount} packets`, W - 210, y - 49, 8, f.regular, C.ink);
     T(page, `Status: ${STATUS_LABELS[bond.status] ?? bond.status}`, W - 210, y - 63, 8, f.regular, C.slate);
   }
   y -= 110;
@@ -515,12 +514,11 @@ export async function buildReceiptPdf(db: DB, receiptId: number, format: "a4" | 
   solid(page, 116, W - 230, W - 40, C.slate, 0.8);
   T(page, `For ${c.name}`, W - 230, 104, 8, f.regular, C.slate);
   T(page, "Authorised Signatory", W - 230, 92, 7.5, f.bold, C.navy);
-  T(page, `Place: ${farmer?.district || "Bareilly"}  ·  Date: ${formatDate(receipt.transactionDate)}`, 40, 102, 7.5, f.regular, C.slate);
+  T(page, `Place: ${farmer?.district || "Bareilly"}  Â·  Date: ${formatDate(receipt.transactionDate)}`, 40, 102, 7.5, f.regular, C.slate);
   T(page, c.terms ? "Subject to terms and conditions of storage." : "", 40, 90, 7, f.regular, C.slate);
-  addFooters(doc, f, `Receipt ${receipt.receiptNumber} · ${farmer?.fullName ?? ""}`);
+  addFooters(doc, f, `Receipt ${receipt.receiptNumber} Â· ${farmer?.fullName ?? ""}`);
   return doc.save();
 }
-
 /* ============================ INVOICE PDF =============================== */
 export async function buildInvoicePdf(db: DB, invoiceId: number): Promise<Uint8Array> {
   const [row] = await db
@@ -555,13 +553,13 @@ export async function buildInvoicePdf(db: DB, invoiceId: number): Promise<Uint8A
   box(page, 40, y - 86, half, 86, C.light);
   T(page, "BILL TO", 52, y - 17, 6.8, f.bold, C.blue);
   T(page, farmer.fullName, 52, y - 35, 12.5, f.bold, C.navy);
-  T(page, `Farmer ID: ${farmer.farmerCode}  ·  Mobile: ${farmer.mobile}`, 52, y - 50, 7.8, f.regular, C.ink);
+  T(page, `Farmer ID: ${farmer.farmerCode}  Â·  Mobile: ${farmer.mobile}`, 52, y - 50, 7.8, f.regular, C.ink);
   T(page, [farmer.village, farmer.postOffice, farmer.district, farmer.state, farmer.pinCode].filter(Boolean).join(", ") || "-", 52, y - 63, 7.6, f.regular, C.slate, { maxWidth: half - 24 });
-  T(page, "GSTIN: Not applicable (individual farmer)  ·  Identity document: on file", 52, y - 76, 7.4, f.regular, C.slate);
+  T(page, "GSTIN: Not applicable (individual farmer)  Â·  Identity document: on file", 52, y - 76, 7.4, f.regular, C.slate);
   box(page, 40 + half + 10, y - 86, half, 86, C.light);
   T(page, "STORAGE / BOND DETAILS", 52 + half + 10, y - 17, 6.8, f.bold, C.blue);
   T(page, row.bondNumber ? `Bond ${row.bondNumber}` : "General invoice", 52 + half + 10, y - 35, 10.5, f.bold, C.navy);
-  T(page, `${row.bondVariety ?? "-"}${row.bondPackets ? `  ·  ${row.bondPackets} packets` : ""}`, 52 + half + 10, y - 50, 7.8, f.regular, C.ink);
+  T(page, `${row.bondVariety ?? "-"}${row.bondPackets ? `  Â·  ${row.bondPackets} packets` : ""}`, 52 + half + 10, y - 50, 7.8, f.regular, C.ink);
   T(page, `Season: ${row.seasonName ?? "-"}`, 52 + half + 10, y - 63, 7.8, f.regular, C.slate);
   T(page, `Due date: ${formatDate(invoice.dueDate)}`, 52 + half + 10, y - 76, 7.6, f.regular, C.slate);
   y -= 104;
@@ -632,7 +630,7 @@ export async function buildInvoicePdf(db: DB, invoiceId: number): Promise<Uint8A
     T(page, "PAYMENT HISTORY", 40, y - 54, 6.5, f.bold, C.slate);
     let py = y - 64;
     payRows.slice(0, 5).forEach((p) => {
-      T(page, `${formatDate(p.paymentDate)} · ${p.paymentNumber} (${p.method.replace(/_/g, " ")})`, 40, py - 10, 7.2, f.regular, C.slate, { maxWidth: leftW - 70 });
+      T(page, `${formatDate(p.paymentDate)} Â· ${p.paymentNumber} (${p.method.replace(/_/g, " ")})`, 40, py - 10, 7.2, f.regular, C.slate, { maxWidth: leftW - 70 });
       T(page, money(p.amount), 40 + leftW, py - 10, 7.4, f.bold, C.ink, { align: "right" });
       py -= 12;
     });
@@ -649,10 +647,9 @@ export async function buildInvoicePdf(db: DB, invoiceId: number): Promise<Uint8A
   T(page, `For ${c.name}`, W - 220, 92, 8, f.regular, C.slate);
   T(page, "Authorised Signatory", W - 220, 80, 7.5, f.bold, C.navy);
 
-  addFooters(doc, f, `Invoice ${invoice.invoiceNumber} · ${farmer.fullName}`);
+  addFooters(doc, f, `Invoice ${invoice.invoiceNumber} Â· ${farmer.fullName}`);
   return doc.save();
 }
-
 /* ============================ GATE PASS PDF ============================= */
 export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "thermal" = "a4"): Promise<Uint8Array> {
   const [row] = await db
@@ -699,7 +696,7 @@ export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "t
     y -= 17;
     T(page, "GATE PASS", cx, y, 11, f.bold, C.navy, { align: "center", width: cw });
     y -= 13;
-    T(page, `${gate.gateNumber}  ·  ${statusLabel.toUpperCase()}`, cx, y, 8, f.bold, gate.status === "inside" ? C.green : C.slate, { align: "center", width: cw });
+    T(page, `${gate.gateNumber}  Â·  ${statusLabel.toUpperCase()}`, cx, y, 8, f.bold, gate.status === "inside" ? C.green : C.slate, { align: "center", width: cw });
     y -= 14;
     const addPair = (label: string, value: string) => {
       T(page, label.toUpperCase(), cx, y, 5.8, f.bold, C.slate);
@@ -708,8 +705,8 @@ export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "t
       y = end - 7;
     };
     addPair("Vehicle", gate.vehicleNumber);
-    addPair("Driver", `${gate.driverName || "-"}  ·  ${gate.driverMobile || "-"}`);
-    addPair("Purpose of entry", `${purposeLabel}${gate.packetCount ? ` · ${gate.packetCount} packets` : ""}`);
+    addPair("Driver", `${gate.driverName || "-"}  Â·  ${gate.driverMobile || "-"}`);
+    addPair("Purpose of entry", `${purposeLabel}${gate.packetCount ? ` Â· ${gate.packetCount} packets` : ""}`);
     addPair("Farmer / Vendor", partyLabel);
     if (row.bondNumber) addPair("Bond reference", row.bondNumber);
     if (billAmount > 0) addPair("Bill charges", `Rs. ${billAmount.toFixed(2)} (${(gate.paymentStatus ?? "pending").toUpperCase()})`);
@@ -755,7 +752,7 @@ export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "t
   box(page, 40, y - 112, leftW, 112, C.light);
   T(page, "VEHICLE & DRIVER", 54, y - 17, 6.8, f.bold, C.blue);
   T(page, gate.vehicleNumber, 54, y - 38, 17, f.bold, C.navy);
-  T(page, `Driver: ${gate.driverName || "-"}   ·   Mobile: ${gate.driverMobile || "-"}`, 54, y - 55, 9, f.regular, C.ink);
+  T(page, `Driver: ${gate.driverName || "-"}   Â·   Mobile: ${gate.driverMobile || "-"}`, 54, y - 55, 9, f.regular, C.ink);
   T(page, `Security staff: ${gate.securityStaff || "-"}`, 54, y - 71, 8.3, f.regular, C.ink);
   T(page, `Entry: ${formatDateTime(gate.entryAt)}`, 54, y - 86, 8.3, f.regular, C.ink);
   T(page, `Exit: ${gate.exitAt ? formatDateTime(gate.exitAt) : "Not exited yet"}`, 54, y - 100, 8.3, f.regular, C.ink);
@@ -768,8 +765,8 @@ export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "t
   box(page, 40, y - 92, upiUri ? W - 80 - 122 : W - 80, 92, C.light);
   T(page, "FARMER / VENDOR, BOND & CHARGES", 54, y - 17, 6.8, f.bold, C.blue);
   T(page, partyLabel, 54, y - 37, 11.5, f.bold, C.navy);
-  T(page, `Mobile: ${row.farmerMobile || "-"}   ·   Bond: ${row.bondNumber || "-"}`, 54, y - 54, 8.6, f.regular, C.ink);
-  T(page, `Bill Charges: Rs. ${billAmount.toFixed(2)} (${(gate.paymentStatus ?? "pending").toUpperCase()})   ·   Gate Verify: ${gate.verificationStatus === "verified" ? "VERIFIED" : "PENDING"}`, 54, y - 69, 8.4, f.bold, gate.verificationStatus === "verified" ? C.green : C.navy);
+  T(page, `Mobile: ${row.farmerMobile || "-"}   Â·   Bond: ${row.bondNumber || "-"}`, 54, y - 54, 8.6, f.regular, C.ink);
+  T(page, `Bill Charges: Rs. ${billAmount.toFixed(2)} (${(gate.paymentStatus ?? "pending").toUpperCase()})   Â·   Gate Verify: ${gate.verificationStatus === "verified" ? "VERIFIED" : "PENDING"}`, 54, y - 69, 8.4, f.bold, gate.verificationStatus === "verified" ? C.green : C.navy);
   T(page, gate.remarks ? `Remarks: ${gate.remarks}` : "No remarks recorded.", 54, y - 83, 8.0, f.regular, C.slate, { maxWidth: upiUri ? W - 220 : W - 110 });
   if (upiUri) {
     const upiQr = await qrImage(doc, upiUri);
@@ -790,10 +787,9 @@ export async function buildGatePassPdf(db: DB, gateId: number, format: "a4" | "t
   T(page, `For ${c.name}`, W - 230, 100, 8, f.regular, C.slate);
   T(page, "Authorised Security / Warehouse", W - 230, 88, 7.5, f.bold, C.navy);
   T(page, `Gate pass generated on ${formatDate(new Date())}`, 40, 98, 7.5, f.regular, C.slate);
-  addFooters(doc, f, `Gate pass ${gate.gateNumber} · ${gate.vehicleNumber}`);
+  addFooters(doc, f, `Gate pass ${gate.gateNumber} Â· ${gate.vehicleNumber}`);
   return doc.save();
 }
-
 /* ============================ REPORT PDF ================================ */
 export async function buildReportPdf(result: ReportResult): Promise<Uint8Array> {
   const { doc, fonts: f } = await initDoc(result.title, result.description, A4L);
@@ -819,7 +815,7 @@ export async function buildReportPdf(result: ReportResult): Promise<Uint8Array> 
   T(page, result.title, 68, H - 45, 14, f.bold, C.white);
   T(page, `Generated ${formatDateTime(result.generatedAt)}`, W - margin, H - 28, 7.5, f.regular, rgb(0.82, 0.88, 0.98), { align: "right", width: 260 });
   const period = `${result.filters.from ? formatDate(result.filters.from) : "Beginning"} to ${result.filters.to ? formatDate(result.filters.to) : "date"}`;
-  T(page, `Period: ${period}  ·  ${result.rows.length.toLocaleString("en-IN")} rows`, W - margin, H - 42, 7.5, f.regular, rgb(0.82, 0.88, 0.98), { align: "right", width: 320 });
+  T(page, `Period: ${period}  Â·  ${result.rows.length.toLocaleString("en-IN")} rows`, W - margin, H - 42, 7.5, f.regular, rgb(0.82, 0.88, 0.98), { align: "right", width: 320 });
   y = H - 84;
 
   // Summary boxes
@@ -881,7 +877,7 @@ export async function buildReportPdf(result: ReportResult): Promise<Uint8Array> 
       if (y - rh < 40) {
         page = newPage();
         y = H - 50;
-        T(page, `${result.title} (continued) · columns ${ci * 8 + 1}-${ci * 8 + cols.length}`, margin, y, 8.5, f.bold, C.navy);
+        T(page, `${result.title} (continued) Â· columns ${ci * 8 + 1}-${ci * 8 + cols.length}`, margin, y, 8.5, f.bold, C.navy);
         y -= 16;
         drawHeader();
       }
@@ -904,9 +900,231 @@ export async function buildReportPdf(result: ReportResult): Promise<Uint8Array> 
   const pages = doc.getPages();
   pages.forEach((pg, i) => {
     solid(pg, 24, margin, W - margin, C.border, 0.5);
-    T(pg, `${result.title} · Himalaya Cold Storage ERP`, margin, 14, 6.5, f.regular, C.slate);
+    T(pg, `${result.title} Â· Himalaya Cold Storage ERP`, margin, 14, 6.5, f.regular, C.slate);
     T(pg, `Page ${i + 1} of ${pages.length}`, W - margin, 14, 6.5, f.regular, C.slate, { align: "right", width: 100 });
   });
 
+  return doc.save();
+}
+
+/* =========================== BOND CLAIM RECEIPT ========================= */
+export async function buildClaimReceiptPdf(db: DB, claimId: number, format: "a4" | "thermal" = "a4"): Promise<Uint8Array> {
+  const [row] = await db
+    .select({
+      claim: bondClaims,
+      bondNumber: bonds.bondNumber,
+      variety: bonds.variety,
+      shedCode: sheds.code,
+      shedName: sheds.name,
+    })
+    .from(bondClaims)
+    .innerJoin(bonds, eq(bondClaims.bondId, bonds.id))
+    .innerJoin(sheds, eq(bondClaims.shedId, sheds.id))
+    .where(eq(bondClaims.id, claimId))
+    .limit(1);
+  if (!row) throw new AppError(404, "Bond claim not found");
+  const { claim } = row;
+  const [st] = await db.select().from(companySettings).where(eq(companySettings.id, 1)).limit(1);
+  const c = company(st);
+  const due = Math.max(0, Number(claim.totalAmount) - Number(claim.paidAmount));
+  const upiUri =
+    due > 0 && st?.upiId
+      ? `upi://pay?pa=${encodeURIComponent(st.upiId)}&pn=${encodeURIComponent(c.name.slice(0, 50))}&am=${due.toFixed(2)}&cu=INR&tn=${encodeURIComponent(claim.claimNumber)}`
+      : null;
+
+  if (format === "thermal") {
+    const H = upiUri ? 600 : 510;
+    const { doc, fonts: f } = await initDoc(`Claim Receipt ${claim.receiptNumber}`, "Bond claim receipt", [226, H]);
+    const page = doc.addPage([226, H]);
+    const W = 226;
+    const cx = 14;
+    const cw = W - 28;
+    let y = H - 28;
+    T(page, c.name, cx, y, 12, f.bold, C.navy, { align: "center", width: cw });
+    y -= 13;
+    T(page, "BOND CLAIM RECEIPT", cx, y, 9.5, f.bold, C.blue, { align: "center", width: cw });
+    y -= 12;
+    T(page, `${claim.receiptNumber} Â· ${claim.claimNumber}`, cx, y, 7.2, f.bold, C.slate, { align: "center", width: cw });
+    y -= 10;
+    dashed(page, y, cx, W - cx, C.slate);
+    y -= 14;
+    const addPair = (l: string, v: string) => {
+      T(page, l.toUpperCase(), cx, y, 5.8, f.bold, C.slate);
+      y -= 10;
+      const end = paragraph(page, v, cx, y + 6, cw, 8.2, f.bold, C.navy, 10.5, 2);
+      y = end - 6;
+    };
+    addPair("Bond ID", `${row.bondNumber} (${row.variety})`);
+    addPair("Farmer Name", claim.farmerName);
+    addPair("Shed Allocated", `Shed ${row.shedCode} Â· ${row.shedName}`);
+    addPair("Claimed Packets", `${claim.claimedPackets} pkts @ Rs. ${Number(claim.storageRate).toFixed(2)}`);
+    addPair("Total Charge", `Rs. ${Number(claim.totalAmount).toFixed(2)}`);
+    addPair("Amount Paid", `Rs. ${Number(claim.paidAmount).toFixed(2)} (${claim.paymentMethod.toUpperCase()})`);
+    addPair("Payment Status", `${claim.paymentStatus.toUpperCase()}${due > 0 ? ` Â· Due Rs. ${due.toFixed(2)}` : ""}`);
+    addPair("Date", formatDateTime(claim.createdAt));
+    if (upiUri) {
+      const qr = await qrImage(doc, upiUri);
+      page.drawImage(qr, { x: (W - 60) / 2, y: y - 62, width: 60, height: 60 });
+      y -= 72;
+      T(page, `SCAN UPI TO PAY Rs. ${due.toFixed(2)}`, cx, y, 6, f.bold, C.blue, { align: "center", width: cw });
+    }
+    return doc.save();
+  }
+
+  const { doc, fonts: f } = await initDoc(`Claim Receipt ${claim.receiptNumber}`, "Bond claim receipt");
+  const page = doc.addPage(A4);
+  const W = page.getWidth();
+  let y = drawA4Header(page, f, st, "BOND CLAIM RECEIPT", `Receipt ${claim.receiptNumber}`);
+  const bw = (W - 80 - 18) / 4;
+  infoBox(page, f, 40, y, bw, "Claim ID", claim.claimNumber, { accent: true });
+  infoBox(page, f, 40 + bw + 6, y, bw, "Bond ID", row.bondNumber, { accent: true });
+  infoBox(page, f, 40 + (bw + 6) * 2, y, bw, "Shed Allocated", `Shed ${row.shedCode}`);
+  infoBox(page, f, 40 + (bw + 6) * 3, y, bw, "Claim Date", formatDate(claim.createdAt));
+  y -= 62;
+
+  box(page, 40, y - 124, W - 80, 124, C.light);
+  T(page, "CLAIM & STORAGE ALLOCATION DETAILS", 54, y - 18, 7, f.bold, C.blue);
+  T(page, `Farmer: ${claim.farmerName}`, 54, y - 38, 12, f.bold, C.navy);
+  T(page, `Variety: ${row.variety}   Â·   Shed: Shed ${row.shedCode} (${row.shedName})`, 54, y - 56, 9, f.regular, C.ink);
+  T(page, `Claimed Packets: ${claim.claimedPackets} packets   Â·   Rate: Rs. ${Number(claim.storageRate).toFixed(2)} / packet`, 54, y - 73, 9, f.regular, C.ink);
+  T(page, `Total Charge: Rs. ${Number(claim.totalAmount).toFixed(2)}   Â·   Amount Paid: Rs. ${Number(claim.paidAmount).toFixed(2)} (${claim.paymentMethod.toUpperCase()})`, 54, y - 90, 9.5, f.bold, C.navy);
+  T(page, `Payment Status: ${claim.paymentStatus.toUpperCase()}${due > 0 ? `   Â·   Outstanding Due: Rs. ${due.toFixed(2)}` : ""}`, 54, y - 108, 9, f.bold, due > 0 ? C.amber : C.green);
+  if (upiUri) {
+    const qr = await qrImage(doc, upiUri);
+    page.drawImage(qr, { x: W - 150, y: y - 110, width: 88, height: 88 });
+    T(page, "SCAN TO PAY DUE", W - 154, y - 120, 6.2, f.bold, C.blue, { align: "center", width: 96 });
+  }
+  addFooters(doc, f, `Claim receipt ${claim.receiptNumber} Â· ${row.bondNumber}`);
+  return doc.save();
+}
+
+/* ========================= MULTI-BOND GATEPASS SLIP ===================== */
+export async function buildGatepassSlipPdf(
+  db: DB,
+  gatepassId: number,
+  format: "a4" | "thermal" = "a4",
+  qrPayloadOverride?: string | null,
+): Promise<Uint8Array> {
+  const [gp] = await db.select().from(gatepasses).where(eq(gatepasses.id, gatepassId)).limit(1);
+  if (!gp) throw new AppError(404, "Gatepass not found");
+  const [creator] = gp.createdBy ? await db.select({ name: users.name }).from(users).where(eq(users.id, gp.createdBy)).limit(1) : [null];
+  const items = await db
+    .select({
+      packetQuantity: gatepassBonds.packetQuantity,
+      bondNumber: bonds.bondNumber,
+      farmerName: bonds.farmerName,
+      variety: bonds.variety,
+      shedCode: sheds.code,
+    })
+    .from(gatepassBonds)
+    .innerJoin(bonds, eq(gatepassBonds.bondId, bonds.id))
+    .innerJoin(shedAllocations, eq(gatepassBonds.shedAllocationId, shedAllocations.id))
+    .innerJoin(sheds, eq(shedAllocations.shedId, sheds.id))
+    .where(eq(gatepassBonds.gatepassId, gatepassId));
+
+  const [st] = await db.select().from(companySettings).where(eq(companySettings.id, 1)).limit(1);
+  const c = company(st);
+  const qrText = qrPayloadOverride || gp.gatepassNumber;
+  const qr = await qrImage(db ? (await PDFDocument.create()) : (await PDFDocument.create()), qrText).catch(() => null);
+  void qr;
+
+  if (format === "thermal") {
+    const H = 560 + items.length * 24;
+    const { doc, fonts: f } = await initDoc(`Gatepass ${gp.gatepassNumber}`, "Gatepass receipt", [226, H]);
+    const page = doc.addPage([226, H]);
+    const W = 226;
+    const cx = 14;
+    const cw = W - 28;
+    let y = H - 28;
+    T(page, c.name, cx, y, 12, f.bold, C.navy, { align: "center", width: cw });
+    y -= 13;
+    T(page, "DISPATCH GATEPASS", cx, y, 10, f.bold, C.blue, { align: "center", width: cw });
+    y -= 12;
+    T(page, `${gp.gatepassNumber} Â· ${gp.receiptNumber}`, cx, y, 7, f.bold, C.slate, { align: "center", width: cw });
+    y -= 10;
+    dashed(page, y, cx, W - cx, C.slate);
+    y -= 14;
+    T(page, `TRUCK: ${gp.truckNumber}`, cx, y, 9.5, f.bold, C.navy);
+    y -= 12;
+    T(page, `Driver: ${gp.driverName || "-"} Â· ${gp.driverMobile || "-"}`, cx, y, 7.2, f.regular, C.ink);
+    y -= 12;
+    T(page, `Loading: ${gp.loadingDate} ${gp.loadingTime || ""}`, cx, y, 7.2, f.regular, C.ink);
+    y -= 12;
+    T(page, `Status: ${gp.status.replace(/_/g, " ").toUpperCase()}`, cx, y, 7.5, f.bold, C.blue);
+    y -= 12;
+    dashed(page, y, cx, W - cx, C.slate);
+    y -= 12;
+    T(page, "BONDS & PACKETS", cx, y, 6.5, f.bold, C.slate);
+    y -= 11;
+    for (const it of items) {
+      T(page, `${it.bondNumber} (${it.farmerName || "-"})`, cx, y, 7.5, f.bold, C.navy);
+      T(page, `${it.packetQuantity} pkts Â· Shed ${it.shedCode}`, cx, y - 9, 6.8, f.regular, C.slate);
+      y -= 22;
+    }
+    dashed(page, y, cx, W - cx, C.slate);
+    y -= 13;
+    T(page, `TOTAL PACKETS: ${gp.totalPackets}`, cx, y, 9.5, f.bold, C.navy);
+    y -= 12;
+    T(page, `Payment: ${gp.paymentStatus.toUpperCase()} (Rs. ${Number(gp.totalCharges).toFixed(2)})`, cx, y, 7.5, f.regular, C.ink);
+    y -= 16;
+    const qrImg = await qrImage(doc, qrText);
+    page.drawImage(qrImg, { x: (W - 76) / 2, y: y - 76, width: 76, height: 76 });
+    y -= 86;
+    T(page, "SCAN AT GATE FOR EXIT", cx, y, 6.5, f.bold, C.navy, { align: "center", width: cw });
+    return doc.save();
+  }
+
+  const { doc, fonts: f } = await initDoc(`Gatepass ${gp.gatepassNumber}`, "Dispatch gatepass");
+  const page = doc.addPage(A4);
+  const W = page.getWidth();
+  let y = drawA4Header(page, f, st, "DISPATCH GATEPASS", `${gp.gatepassNumber} Â· Receipt ${gp.receiptNumber}`);
+  const bw = (W - 80 - 18) / 4;
+  infoBox(page, f, 40, y, bw, "Gatepass No.", gp.gatepassNumber, { accent: true });
+  infoBox(page, f, 40 + bw + 6, y, bw, "Truck Number", gp.truckNumber, { accent: true });
+  infoBox(page, f, 40 + (bw + 6) * 2, y, bw, "Total Packets", String(gp.totalPackets));
+  infoBox(page, f, 40 + (bw + 6) * 3, y, bw, "Status", gp.status.replace(/_/g, " ").toUpperCase());
+  y -= 62;
+
+  const qrImg = await qrImage(doc, qrText);
+  const leftW = W - 80 - 124;
+  box(page, 40, y - 108, leftW, 108, C.light);
+  T(page, "TRUCK & DISPATCH DETAILS", 54, y - 18, 6.8, f.bold, C.blue);
+  T(page, gp.truckNumber, 54, y - 38, 16, f.bold, C.navy);
+  T(page, `Driver: ${gp.driverName || "-"}   Â·   Mobile: ${gp.driverMobile || "-"}`, 54, y - 56, 8.8, f.regular, C.ink);
+  T(page, `Loading Date & Time: ${gp.loadingDate} ${gp.loadingTime || ""}`, 54, y - 72, 8.5, f.regular, C.ink);
+  T(page, `Payment: ${gp.paymentStatus.toUpperCase()} (Rs. ${Number(gp.totalCharges).toFixed(2)})   Â·   Auth: ${creator?.name || "Admin"}`, 54, y - 88, 8.5, f.bold, C.navy);
+  const qrX = 40 + leftW + 10;
+  box(page, qrX, y - 108, 114, 108, C.white);
+  page.drawImage(qrImg, { x: qrX + 15, y: y - 90, width: 84, height: 84 });
+  T(page, "GATEKEEPER QR", qrX, y - 102, 6.4, f.bold, C.navy, { align: "center", width: 114 });
+  y -= 126;
+
+  T(page, "BOND-WISE PACKET BREAKDOWN", 40, y, 8, f.bold, C.blue);
+  y -= 10;
+  const cols = [
+    { label: "Bond ID", x: 48, w: 120 },
+    { label: "Farmer Name", x: 170, w: 170 },
+    { label: "Variety", x: 345, w: 80 },
+    { label: "Shed", x: 430, w: 50 },
+    { label: "Packets", x: 485, w: 60 },
+  ];
+  page.drawRectangle({ x: 40, y: y - 20, width: W - 80, height: 20, color: C.navy });
+  cols.forEach((col) => T(page, col.label, col.x, y - 14, 7.5, f.bold, C.white));
+  y -= 20;
+  items.forEach((it, idx) => {
+    if (idx % 2 === 1) page.drawRectangle({ x: 40, y: y - 20, width: W - 80, height: 20, color: C.light });
+    solid(page, y - 20, 40, W - 40, C.border, 0.4);
+    T(page, it.bondNumber, 48, y - 14, 8, f.bold, C.navy);
+    T(page, it.farmerName || "-", 170, y - 14, 8, f.regular, C.ink);
+    T(page, it.variety, 345, y - 14, 8, f.regular, C.ink);
+    T(page, `Shed ${it.shedCode}`, 430, y - 14, 8, f.regular, C.ink);
+    T(page, String(it.packetQuantity), 485, y - 14, 8, f.bold, C.navy);
+    y -= 20;
+  });
+  page.drawRectangle({ x: 40, y: y - 22, width: W - 80, height: 22, color: C.blueSoft });
+  T(page, "TOTAL DISPATCH PACKETS", 48, y - 15, 8.5, f.bold, C.navy);
+  T(page, String(gp.totalPackets), 485, y - 15, 9, f.bold, C.navy);
+
+  addFooters(doc, f, `Gatepass ${gp.gatepassNumber} Â· ${gp.truckNumber}`);
   return doc.save();
 }

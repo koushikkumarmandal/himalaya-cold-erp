@@ -21,6 +21,7 @@ import {
   rolePermissions,
   roles,
   seasons,
+  shedAllocations,
   sheds,
   storageLocations,
   unloadingRecords,
@@ -462,17 +463,41 @@ async function handleSeasons(ctx: RouteContext) {
 
 /* -------------------------------- Sheds --------------------------------- */
 async function getShedTree(db: RouteContext["db"]) {
-  const [shedRows, chamberRows, locRows, occShed, occChamber, occLoc] = await Promise.all([
+  const [shedRows, chamberRows, locRows, occShed, occChamber, occLoc, allocRows] = await Promise.all([
     db.select().from(sheds).orderBy(asc(sheds.code)),
     db.select().from(chambers).orderBy(asc(chambers.code)),
     db.select().from(storageLocations).orderBy(asc(storageLocations.floor), asc(storageLocations.rowLabel)),
     db.select({ id: packets.shedId, p: sql<number>`count(*)::int`, kg: sql<number>`coalesce(sum(${packets.weightKg}),0)::float` }).from(packets).where(inArray(packets.status, IN_STOCK)).groupBy(packets.shedId),
     db.select({ id: packets.chamberId, p: sql<number>`count(*)::int`, kg: sql<number>`coalesce(sum(${packets.weightKg}),0)::float` }).from(packets).where(inArray(packets.status, IN_STOCK)).groupBy(packets.chamberId),
     db.select({ id: packets.locationId, p: sql<number>`count(*)::int`, kg: sql<number>`coalesce(sum(${packets.weightKg}),0)::float` }).from(packets).where(inArray(packets.status, IN_STOCK)).groupBy(packets.locationId),
+    db
+      .select({
+        id: shedAllocations.id,
+        allocationNumber: shedAllocations.allocationNumber,
+        shedId: shedAllocations.shedId,
+        bondId: shedAllocations.bondId,
+        bondNumber: bonds.bondNumber,
+        farmerName: sql<string>`coalesce(${bonds.farmerName}, ${farmers.fullName})`,
+        allocatedPackets: shedAllocations.allocatedPackets,
+        remainingPackets: shedAllocations.remainingPackets,
+        allocatedAt: shedAllocations.allocatedAt,
+        status: shedAllocations.status,
+      })
+      .from(shedAllocations)
+      .innerJoin(bonds, eq(shedAllocations.bondId, bonds.id))
+      .innerJoin(farmers, eq(shedAllocations.farmerId, farmers.id))
+      .where(inArray(shedAllocations.status, ["active", "reserved"]))
+      .orderBy(desc(shedAllocations.allocatedAt)),
   ]);
   const ms = new Map(occShed.map((r) => [r.id, r]));
   const mc = new Map(occChamber.map((r) => [r.id, r]));
   const ml = new Map(occLoc.map((r) => [r.id, r]));
+  const allocByShed = new Map<number, typeof allocRows>();
+  for (const a of allocRows) {
+    const arr = allocByShed.get(a.shedId) ?? [];
+    arr.push(a);
+    allocByShed.set(a.shedId, arr);
+  }
   const tree = shedRows.map((sh) => {
     const so = ms.get(sh.id);
     const chambersOfShed = chamberRows
@@ -499,12 +524,17 @@ async function getShedTree(db: RouteContext["db"]) {
           locations,
         };
       });
+    const shedAllocs = allocByShed.get(sh.id) ?? [];
+    const allocPkts = shedAllocs.reduce((s, a) => s + Number(a.remainingPackets ?? 0), 0);
+    const totalOcc = Number(so?.p ?? 0) + allocPkts;
     return {
       ...sh,
-      occupiedPackets: Number(so?.p ?? 0),
+      occupiedPackets: totalOcc,
+      availablePackets: Math.max(0, Number(sh.capacityPackets) - totalOcc),
       occupiedKg: round2(Number(so?.kg ?? 0)),
-      pct: sh.capacityPackets ? Math.min(100, Math.round((Number(so?.p ?? 0) / sh.capacityPackets) * 100)) : 0,
+      pct: sh.capacityPackets ? Math.min(100, Math.round((totalOcc / sh.capacityPackets) * 100)) : 0,
       chambers: chambersOfShed,
+      allocations: shedAllocs,
     };
   });
   const totalCapacity = tree.reduce((s, x) => s + x.capacityPackets, 0);

@@ -1,9 +1,13 @@
 import { and, asc, desc, eq, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
 import {
+  bondClaims,
   bonds,
   chambers,
   farmers,
   gateEntries,
+  gatepassBonds,
+  gatepasses,
+  gatepassVerifications,
   inventoryMovements,
   invoiceItems,
   invoices,
@@ -17,6 +21,7 @@ import {
   storageLocations,
   trucks,
   unloadingRecords,
+  users,
 } from "@/db/schema";
 import { AppError } from "@/server/errors";
 import { emptyToNull, idFrom, jsonData, pagination, parseBody, requirePerm } from "@/server/http";
@@ -33,18 +38,29 @@ import {
 import {
   buildUpiUri,
   cancelShedAllocation,
-  completeRepackAndGenerateGatePass,
   createShedAllocation,
   markShedAllocationPaid,
 } from "@/server/services/shed-allocations";
 import { getSettings } from "@/server/services/core";
+import { createBondClaim, recordClaimPayment } from "@/server/services/claims";
 import {
+  approveGatepassExit,
+  cancelGatepass,
+  createGatepass,
+  getGatepassDetail,
+  lookupGatepassByCode,
+  rejectGatepassExit,
+} from "@/server/services/gatepasses";
+import {
+  bondClaimSchema,
   bondSchema,
   bondUpdateSchema,
+  claimPaymentSchema,
   gateEntrySchema,
+  gatepassCreateSchema,
+  gatepassRejectSchema,
   loadingSchema,
   packetMarkSchema,
-  shedAllocationCompleteSchema,
   shedAllocationSchema,
   transferSchema,
   unloadingSchema,
@@ -102,6 +118,25 @@ async function handleBonds(ctx: RouteContext) {
         .groupBy(packets.status);
       const packetStats = { stored: 0, transferred: 0, released: 0, damaged: 0, missing: 0 } as Record<string, number>;
       for (const r of statusRows) packetStats[r.status] = Number(r.c);
+      const claimsList = await db
+        .select({
+          claim: bondClaims,
+          shedCode: sheds.code,
+          shedName: sheds.name,
+        })
+        .from(bondClaims)
+        .innerJoin(sheds, eq(bondClaims.shedId, sheds.id))
+        .where(eq(bondClaims.bondId, id))
+        .orderBy(desc(bondClaims.createdAt));
+      const gpList = await db
+        .select({
+          gatepass: gatepasses,
+          packetQuantity: gatepassBonds.packetQuantity,
+        })
+        .from(gatepassBonds)
+        .innerJoin(gatepasses, eq(gatepassBonds.gatepassId, gatepasses.id))
+        .where(eq(gatepassBonds.bondId, id))
+        .orderBy(desc(gatepasses.createdAt));
       return jsonData({
         bond: row.bond,
         farmer: row.farmer,
@@ -117,10 +152,14 @@ async function handleBonds(ctx: RouteContext) {
         invoice: invoice ?? null,
         invoiceItems: items,
         payments: bondPayments,
+        claims: claimsList,
+        gatepasses: gpList,
         loading,
         unloading,
         packetStats,
         availablePackets: packetStats.stored + packetStats.transferred,
+        unclaimedPackets: Math.max(0, Number(row.bond.packetCount) - Number(row.bond.claimedPackets)),
+        storedPackets: Math.max(0, Number(row.bond.claimedPackets) - Number(row.bond.dispatchedPackets)),
       });
     }
 
@@ -802,12 +841,6 @@ async function handleShedAllocations(ctx: RouteContext) {
     const body = (await req.json().catch(() => ({}))) as { paymentMethod?: string; upiTxnRef?: string };
     return jsonData(await markShedAllocationPaid(db, actor, id, body));
   }
-  if (method === "POST" && path[1] && path[2] === "complete") {
-    const actor = await requirePerm("sheds.manage");
-    const id = idFrom(path[1], "shed allocation");
-    const input = await parseBody(req, shedAllocationCompleteSchema);
-    return jsonData(await completeRepackAndGenerateGatePass(db, actor, id, input));
-  }
   if (method === "POST" && path[1] && path[2] === "cancel") {
     const actor = await requirePerm("sheds.manage");
     const id = idFrom(path[1], "shed allocation");
@@ -816,7 +849,182 @@ async function handleShedAllocations(ctx: RouteContext) {
   throw new AppError(405, "Method not allowed");
 }
 
-export const OPERATIONS_RESOURCES = new Set(["bonds", "loading", "unloading", "gate", "trucks", "packets", "shed-allocations"]);
+/* -------------------------------- Claims -------------------------------- */
+async function handleClaims(ctx: RouteContext) {
+  const { db, method, path, params, req } = ctx;
+  if (method === "GET") {
+    await requirePerm("bonds.view");
+    const { page, pageSize, offset } = pagination(params, 20);
+    const q = params.get("q")?.trim();
+    const paymentStatus = params.get("status");
+    const conds = [];
+    if (q) {
+      const like = `%${q}%`;
+      conds.push(or(ilike(bondClaims.claimNumber, like), ilike(bondClaims.receiptNumber, like), ilike(bondClaims.farmerName, like), ilike(bonds.bondNumber, like)));
+    }
+    if (paymentStatus && paymentStatus !== "all") conds.push(eq(bondClaims.paymentStatus, paymentStatus));
+    const where = conds.length ? and(...conds) : undefined;
+    const rows = await db
+      .select({
+        claim: bondClaims,
+        bondNumber: bonds.bondNumber,
+        variety: bonds.variety,
+        shedCode: sheds.code,
+        shedName: sheds.name,
+        receiptId: sql<number | null>`(select r.id from receipts r where r.bond_id = bond_claims.bond_id and (r.metadata->>'claimId')::int = bond_claims.id order by r.id desc limit 1)`,
+      })
+      .from(bondClaims)
+      .innerJoin(bonds, eq(bondClaims.bondId, bonds.id))
+      .innerJoin(sheds, eq(bondClaims.shedId, sheds.id))
+      .where(where)
+      .orderBy(desc(bondClaims.id))
+      .limit(pageSize)
+      .offset(offset);
+    const [cnt] = await db
+      .select({ c: sql<number>`count(*)::int` })
+      .from(bondClaims)
+      .innerJoin(bonds, eq(bondClaims.bondId, bonds.id))
+      .where(where);
+    const settings = await getSettings(db);
+    return jsonData({ rows, total: Number(cnt?.c ?? 0), page, pageSize, companyUpiId: settings.upiId ?? null, companyName: settings.companyName });
+  }
+  if (method === "POST" && !path[1]) {
+    const actor = await requirePerm("bonds.manage");
+    const input = await parseBody(req, bondClaimSchema);
+    return jsonData(await createBondClaim(db, actor, input), 201);
+  }
+  if (method === "POST" && path[1] && path[2] === "pay") {
+    const actor = await requirePerm("billing.manage");
+    const id = idFrom(path[1], "claim");
+    const input = await parseBody(req, claimPaymentSchema);
+    return jsonData(await recordClaimPayment(db, actor, id, input), 201);
+  }
+  throw new AppError(405, "Method not allowed");
+}
+
+/* ------------------------------ Gatepasses ------------------------------ */
+async function handleGatepasses(ctx: RouteContext) {
+  const { db, method, path, params, req } = ctx;
+  if (method === "GET") {
+    await requirePerm("gate.view");
+    if (path[1] === "eligible-allocations") {
+      const q = params.get("q")?.trim();
+      const conds = [inArray(shedAllocations.status, ["active", "reserved"]), sql`${shedAllocations.remainingPackets} > 0`];
+      if (q) {
+        const like = `%${q}%`;
+        const term = or(ilike(bonds.bondNumber, like), ilike(bonds.farmerName, like), ilike(farmers.fullName, like));
+        if (term) conds.push(term);
+      }
+      const rows = await db
+        .select({
+          allocationId: shedAllocations.id,
+          allocationNumber: shedAllocations.allocationNumber,
+          bondId: bonds.id,
+          bondNumber: bonds.bondNumber,
+          farmerName: sql<string>`coalesce(${bonds.farmerName}, ${farmers.fullName})`,
+          variety: bonds.variety,
+          shedId: sheds.id,
+          shedCode: sheds.code,
+          shedName: sheds.name,
+          allocatedPackets: shedAllocations.allocatedPackets,
+          remainingPackets: shedAllocations.remainingPackets,
+          pendingReserved: sql<number>`coalesce((select sum(gb.packet_quantity) from gatepass_bonds gb join gatepasses g on g.id = gb.gatepass_id where gb.shed_allocation_id = shed_allocations.id and g.status in ('draft','pending_verification')), 0)::int`,
+        })
+        .from(shedAllocations)
+        .innerJoin(bonds, eq(shedAllocations.bondId, bonds.id))
+        .innerJoin(farmers, eq(shedAllocations.farmerId, farmers.id))
+        .innerJoin(sheds, eq(shedAllocations.shedId, sheds.id))
+        .where(and(...conds))
+        .orderBy(desc(shedAllocations.id));
+      return jsonData(
+        rows.map((r) => ({
+          ...r,
+          availableToDispatch: Math.max(0, Number(r.remainingPackets) - Number(r.pendingReserved ?? 0)),
+        })),
+      );
+    }
+    if (path[1] === "lookup") {
+      const actor = await requirePerm("gate.view");
+      const code = params.get("code") ?? "";
+      return jsonData(await lookupGatepassByCode(db, actor, code));
+    }
+    if (path[1] === "verifications") {
+      const rows = await db
+        .select({
+          id: gatepassVerifications.id,
+          gatepassId: gatepassVerifications.gatepassId,
+          gatepassNumber: gatepasses.gatepassNumber,
+          truckNumber: gatepasses.truckNumber,
+          totalPackets: gatepasses.totalPackets,
+          verificationStatus: gatepassVerifications.verificationStatus,
+          rejectionReason: gatepassVerifications.rejectionReason,
+          scannedAt: gatepassVerifications.scannedAt,
+          approvedAt: gatepassVerifications.approvedAt,
+          gatekeeperName: users.name,
+        })
+        .from(gatepassVerifications)
+        .innerJoin(gatepasses, eq(gatepassVerifications.gatepassId, gatepasses.id))
+        .leftJoin(users, eq(gatepassVerifications.gatekeeperId, users.id))
+        .orderBy(desc(gatepassVerifications.id))
+        .limit(40);
+      return jsonData(rows);
+    }
+    if (path[1]) {
+      const id = idFrom(path[1], "gatepass");
+      return jsonData(await getGatepassDetail(db, id));
+    }
+
+    const { page, pageSize, offset } = pagination(params, 20);
+    const q = params.get("q")?.trim();
+    const status = params.get("status");
+    const conds = [];
+    if (q) {
+      const like = `%${q}%`;
+      conds.push(or(ilike(gatepasses.gatepassNumber, like), ilike(gatepasses.receiptNumber, like), ilike(gatepasses.truckNumber, like)));
+    }
+    if (status && status !== "all") conds.push(eq(gatepasses.status, status));
+    const where = conds.length ? and(...conds) : undefined;
+    const rows = await db
+      .select({
+        gatepass: gatepasses,
+        bondCount: sql<number>`(select count(*)::int from gatepass_bonds gb where gb.gatepass_id = gatepasses.id)`,
+        bondNumbers: sql<string>`coalesce((select string_agg(b.bond_number, ', ') from gatepass_bonds gb join bonds b on b.id = gb.bond_id where gb.gatepass_id = gatepasses.id), '')`,
+        farmerNames: sql<string>`coalesce((select string_agg(distinct coalesce(b.farmer_name, ''), ', ') from gatepass_bonds gb join bonds b on b.id = gb.bond_id where gb.gatepass_id = gatepasses.id), '')`,
+      })
+      .from(gatepasses)
+      .where(where)
+      .orderBy(desc(gatepasses.id))
+      .limit(pageSize)
+      .offset(offset);
+    const [cnt] = await db.select({ c: sql<number>`count(*)::int` }).from(gatepasses).where(where);
+    return jsonData({ rows, total: Number(cnt?.c ?? 0), page, pageSize });
+  }
+
+  if (method === "POST" && !path[1]) {
+    const actor = await requirePerm("gate.manage");
+    const input = await parseBody(req, gatepassCreateSchema);
+    return jsonData(await createGatepass(db, actor, input), 201);
+  }
+  if (method === "POST" && path[1] && path[2] === "approve") {
+    const actor = await requirePerm("gate.manage");
+    const id = idFrom(path[1], "gatepass");
+    return jsonData(await approveGatepassExit(db, actor, id));
+  }
+  if (method === "POST" && path[1] && path[2] === "reject") {
+    const actor = await requirePerm("gate.manage");
+    const id = idFrom(path[1], "gatepass");
+    const input = await parseBody(req, gatepassRejectSchema);
+    return jsonData(await rejectGatepassExit(db, actor, id, input.reason));
+  }
+  if (method === "POST" && path[1] && path[2] === "cancel") {
+    const actor = await requirePerm("gate.manage");
+    const id = idFrom(path[1], "gatepass");
+    return jsonData(await cancelGatepass(db, actor, id));
+  }
+  throw new AppError(405, "Method not allowed");
+}
+
+export const OPERATIONS_RESOURCES = new Set(["bonds", "loading", "unloading", "gate", "trucks", "packets", "shed-allocations", "claims", "gatepasses"]);
 
 export async function handleOperations(ctx: RouteContext) {
   switch (ctx.path[0]) {
@@ -827,6 +1035,8 @@ export async function handleOperations(ctx: RouteContext) {
     case "trucks": return handleTrucks(ctx);
     case "packets": return handlePackets(ctx);
     case "shed-allocations": return handleShedAllocations(ctx);
+    case "claims": return handleClaims(ctx);
+    case "gatepasses": return handleGatepasses(ctx);
     default: throw new AppError(404, "API route not found");
   }
 }

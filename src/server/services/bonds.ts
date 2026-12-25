@@ -45,6 +45,7 @@ export type CreateBondInput = {
   locationId?: number | null;
   shelfLabel?: string | null;
   vehicleNumber?: string | null;
+  storageTerms?: string | null;
   remarks?: string | null;
 };
 
@@ -123,6 +124,7 @@ export async function createBond(db: DB, actor: Actor | null, input: CreateBondI
         bondNumber,
         seasonId: season.id,
         farmerId: farmer.id,
+        farmerName: farmer.fullName,
         variety: input.variety.trim(),
         depositDate,
         packetCount,
@@ -130,6 +132,7 @@ export async function createBond(db: DB, actor: Actor | null, input: CreateBondI
         totalWeightKg,
         storageRate,
         storageCharges,
+        storageTerms: input.storageTerms?.trim() || settings.bondTerms || null,
         discount,
         advanceAmount,
         shedId: input.shedId ?? null,

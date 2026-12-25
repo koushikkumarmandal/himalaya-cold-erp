@@ -90,6 +90,7 @@ export const bondSchema = z.object({
   locationId: optionalId,
   shelfLabel: optionalText,
   vehicleNumber: optionalText,
+  storageTerms: optionalText,
   remarks: optionalText,
 });
 export const bondUpdateSchema = z.object({
@@ -323,14 +324,44 @@ export const shedAllocationSchema = z.object({
   notes: optionalText,
 });
 
-export const shedAllocationCompleteSchema = z.object({
-  vehicleNumber: z.string().trim().min(4, "Truck registration number is required").max(24),
+export const bondClaimSchema = z.object({
+  bondId: z.coerce.number().int().positive("Select a bond"),
+  shedId: z.coerce.number().int().positive("Select a shed"),
+  claimedPackets: z.coerce.number().int().positive("Claimed packets must be greater than zero"),
+  storageRate: z.coerce.number().min(0, "Storage rate cannot be negative"),
+  paidAmount: z.coerce.number().min(0, "Paid amount cannot be negative").default(0),
+  paymentMethod: z.enum(["cash", "upi", "bank_transfer", "cheque", "other"]).default("cash"),
+  transactionReference: optionalText,
+  notes: optionalText,
+});
+
+export const claimPaymentSchema = z.object({
+  amount: z.coerce.number().positive("Payment amount must be greater than zero"),
+  paymentMethod: z.enum(["cash", "upi", "bank_transfer", "cheque", "other"]).default("cash"),
+  transactionReference: optionalText,
+  notes: optionalText,
+});
+
+export const gatepassCreateSchema = z.object({
+  truckNumber: z.string().trim().min(4, "Truck registration number is required").max(24),
   driverName: optionalText,
   driverMobile: optionalText,
-  vendorName: optionalText,
-  packetCount: z.coerce.number().int().positive("Packet quantity must be greater than zero").optional(),
-  billAmount: z.coerce.number().min(0).optional(),
-  paymentStatus: z.enum(["pending", "paid"]).default("pending"),
-  securityStaff: optionalText,
+  loadingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Loading date is required"),
+  loadingTime: optionalText,
+  totalCharges: z.coerce.number().min(0).default(0),
+  paymentStatus: z.enum(["paid", "partial", "unpaid"]).default("paid"),
   remarks: optionalText,
+  items: z
+    .array(
+      z.object({
+        bondId: z.coerce.number().int().positive(),
+        shedAllocationId: z.coerce.number().int().positive(),
+        packetQuantity: z.coerce.number().int().positive("Packet quantity must be greater than zero"),
+      }),
+    )
+    .min(1, "Select at least one bond allocation to dispatch"),
+});
+
+export const gatepassRejectSchema = z.object({
+  reason: z.string().trim().min(3, "Rejection reason is required").max(300),
 });

@@ -133,6 +133,7 @@ export function BondFormDialog({ open, onOpenChange, initialFarmerId, onSaved }:
             <SelectNative {...register("advanceMethod")}><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank_transfer">Bank transfer</option><option value="cheque">Cheque</option><option value="other">Other</option></SelectNative>
           </Field>
         </div>
+        <Field label="Storage terms & conditions" error={E("storageTerms")}><Textarea rows={2} placeholder="Leave blank to use default company storage terms" {...register("storageTerms")} /></Field>
         <Field label="Remarks" error={E("remarks")}><Textarea rows={2} placeholder="Any note about this deposit (optional)" {...register("remarks")} /></Field>
       </FormSection>
     </FormDialog>

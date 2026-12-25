@@ -252,6 +252,7 @@ export const bonds = pgTable(
     bondNumber: text("bond_number").notNull().unique(),
     seasonId: integer("season_id").notNull().references(() => seasons.id),
     farmerId: integer("farmer_id").notNull().references(() => farmers.id),
+    farmerName: text("farmer_name"),
     variety: text("variety").notNull(),
     depositDate: date("deposit_date").notNull(),
     packetCount: integer("packet_count").notNull(),
@@ -259,8 +260,11 @@ export const bonds = pgTable(
     totalWeightKg: weight("total_weight_kg").notNull(),
     storageRate: money("storage_rate").notNull(),
     storageCharges: money("storage_charges").notNull(),
+    storageTerms: text("storage_terms"),
     discount: money("discount").default(0).notNull(),
     advanceAmount: money("advance_amount").default(0).notNull(),
+    claimedPackets: integer("claimed_packets").default(0).notNull(),
+    dispatchedPackets: integer("dispatched_packets").default(0).notNull(),
     receivedPackets: integer("received_packets").default(0).notNull(),
     releasedPackets: integer("released_packets").default(0).notNull(),
     damagedPackets: integer("damaged_packets").default(0).notNull(),
@@ -349,9 +353,11 @@ export const payments = pgTable(
     paymentNumber: text("payment_number").notNull().unique(),
     farmerId: integer("farmer_id").notNull().references(() => farmers.id),
     bondId: integer("bond_id").references(() => bonds.id),
+    claimId: integer("claim_id"),
     invoiceId: integer("invoice_id").references(() => invoices.id),
     amount: money("amount").notNull(),
     method: text("method").default("cash").notNull(),
+    paymentStatus: text("payment_status").default("paid").notNull(),
     reference: text("reference"),
     paymentDate: date("payment_date").default(sql`CURRENT_DATE`).notNull(),
     notes: text("notes"),
@@ -856,10 +862,13 @@ export const shedAllocations = pgTable(
     id: serial("id").primaryKey(),
     allocationNumber: text("allocation_number").notNull().unique(),
     bondId: integer("bond_id").notNull().references(() => bonds.id),
+    claimId: integer("claim_id").references(() => bondClaims.id),
     farmerId: integer("farmer_id").notNull().references(() => farmers.id),
     shedId: integer("shed_id").notNull().references(() => sheds.id),
     chamberId: integer("chamber_id").references(() => chambers.id),
     packetCount: integer("packet_count").notNull(),
+    allocatedPackets: integer("allocated_packets").default(0).notNull(),
+    remainingPackets: integer("remaining_packets").default(0).notNull(),
     chargePerPacket: money("charge_per_packet").default(0).notNull(),
     totalCharges: money("total_charges").default(0).notNull(),
     paymentMethod: text("payment_method").default("upi").notNull(),
@@ -881,10 +890,111 @@ export const shedAllocations = pgTable(
     index("shed_alloc_shed_idx").on(t.shedId),
     index("shed_alloc_status_idx").on(t.status),
     check("shed_alloc_packet_check", sql`${t.packetCount} > 0`),
-    check("shed_alloc_status_check", sql`${t.status} in ('reserved','repacking','completed','cancelled')`),
+    check("shed_alloc_status_check", sql`${t.status} in ('active','depleted','reserved','repacking','completed','cancelled')`),
   ],
 );
 
+export const bondClaims = pgTable(
+  "bond_claims",
+  {
+    id: serial("id").primaryKey(),
+    claimNumber: text("claim_number").notNull().unique(),
+    receiptNumber: text("receipt_number").notNull().unique(),
+    bondId: integer("bond_id").notNull().references(() => bonds.id),
+    shedId: integer("shed_id").notNull().references(() => sheds.id),
+    farmerName: text("farmer_name").notNull(),
+    claimedPackets: integer("claimed_packets").notNull(),
+    storageRate: money("storage_rate").notNull(),
+    totalAmount: money("total_amount").notNull(),
+    paidAmount: money("paid_amount").default(0).notNull(),
+    paymentMethod: text("payment_method").default("cash").notNull(),
+    paymentStatus: text("payment_status").default("unpaid").notNull(),
+    transactionReference: text("transaction_reference"),
+    notes: text("notes"),
+    createdBy: integer("created_by").references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("bond_claims_bond_idx").on(t.bondId),
+    index("bond_claims_shed_idx").on(t.shedId),
+    index("bond_claims_status_idx").on(t.paymentStatus),
+    check("bond_claims_pkt_check", sql`${t.claimedPackets} > 0`),
+    check("bond_claims_pay_check", sql`${t.paymentStatus} in ('paid','partial','unpaid','cancelled')`),
+  ],
+);
+
+export const gatepasses = pgTable(
+  "gatepasses",
+  {
+    id: serial("id").primaryKey(),
+    gatepassNumber: text("gatepass_number").notNull().unique(),
+    receiptNumber: text("receipt_number").notNull().unique(),
+    truckNumber: text("truck_number").notNull(),
+    driverName: text("driver_name"),
+    driverMobile: text("driver_mobile"),
+    loadingDate: date("loading_date").notNull(),
+    loadingTime: text("loading_time"),
+    totalPackets: integer("total_packets").notNull(),
+    totalCharges: money("total_charges").default(0).notNull(),
+    paymentStatus: text("payment_status").default("paid").notNull(),
+    remarks: text("remarks"),
+    status: text("status").default("pending_verification").notNull(),
+    qrTokenHash: text("qr_token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    createdBy: integer("created_by").references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("gatepasses_status_idx").on(t.status),
+    index("gatepasses_truck_idx").on(t.truckNumber),
+    index("gatepasses_date_idx").on(t.loadingDate),
+    check("gatepasses_pkt_check", sql`${t.totalPackets} > 0`),
+    check("gatepasses_status_check", sql`${t.status} in ('draft','pending_verification','exit_approved','rejected','cancelled','expired')`),
+  ],
+);
+
+export const gatepassBonds = pgTable(
+  "gatepass_bonds",
+  {
+    id: serial("id").primaryKey(),
+    gatepassId: integer("gatepass_id").notNull().references(() => gatepasses.id, { onDelete: "cascade" }),
+    bondId: integer("bond_id").notNull().references(() => bonds.id),
+    shedAllocationId: integer("shed_allocation_id").notNull().references(() => shedAllocations.id),
+    packetQuantity: integer("packet_quantity").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("gp_bonds_gp_idx").on(t.gatepassId),
+    index("gp_bonds_bond_idx").on(t.bondId),
+    index("gp_bonds_alloc_idx").on(t.shedAllocationId),
+    check("gp_bonds_pkt_check", sql`${t.packetQuantity} > 0`),
+  ],
+);
+
+export const gatepassVerifications = pgTable(
+  "gatepass_verifications",
+  {
+    id: serial("id").primaryKey(),
+    gatepassId: integer("gatepass_id").notNull().references(() => gatepasses.id, { onDelete: "cascade" }),
+    gatekeeperId: integer("gatekeeper_id").references(() => users.id),
+    verificationStatus: text("verification_status").notNull(),
+    rejectionReason: text("rejection_reason"),
+    scannedAt: timestamp("scanned_at", { withTimezone: true }).defaultNow().notNull(),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("gp_verify_gp_idx").on(t.gatepassId),
+    check("gp_verify_status_check", sql`${t.verificationStatus} in ('scanned','approved','rejected')`),
+  ],
+);
+
+export type BondClaim = typeof bondClaims.$inferSelect;
+export type Gatepass = typeof gatepasses.$inferSelect;
+export type GatepassBond = typeof gatepassBonds.$inferSelect;
+export type GatepassVerification = typeof gatepassVerifications.$inferSelect;
 export type ShedAllocation = typeof shedAllocations.$inferSelect;
 export type Role = typeof roles.$inferSelect;
 export type User = typeof users.$inferSelect;

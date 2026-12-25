@@ -5,13 +5,15 @@ import { AppError } from "@/server/errors";
 import { idFrom, requirePerm } from "@/server/http";
 import type { RouteContext } from "@/server/route-types";
 import { logAudit } from "@/server/services/core";
-import { buildBondPdf, buildGatePassPdf, buildInvoicePdf, buildReceiptPdf } from "@/server/exports/pdf";
+import { buildBondPdf, buildClaimReceiptPdf, buildGatePassPdf, buildGatepassSlipPdf, buildInvoicePdf, buildReceiptPdf } from "@/server/exports/pdf";
 
 const PERMISSION: Record<string, string> = {
   bond: "bonds.view",
+  claim: "bonds.view",
   receipt: "billing.view",
   invoice: "billing.view",
   "gate-pass": "gate.view",
+  gatepass: "gate.view",
 };
 
 export async function handleDocumentRoutes(ctx: RouteContext) {
@@ -29,6 +31,13 @@ export async function handleDocumentRoutes(ctx: RouteContext) {
   if (type === "bond") {
     bytes = await buildBondPdf(ctx.db, id);
     filename = `bond-${id}.pdf`;
+  } else if (type === "claim") {
+    bytes = await buildClaimReceiptPdf(ctx.db, id, format);
+    filename = `claim-receipt-${id}-${format}.pdf`;
+  } else if (type === "gatepass") {
+    const token = ctx.params.get("token");
+    bytes = await buildGatepassSlipPdf(ctx.db, id, format, token ? `COLDERP|GP|${token}` : null);
+    filename = `gatepass-${id}-${format}.pdf`;
   } else if (type === "receipt") {
     bytes = await buildReceiptPdf(ctx.db, id, format);
     const [r] = await ctx.db

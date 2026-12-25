@@ -1,180 +1,395 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
-import type { ColumnDef } from "@tanstack/react-table";
-import { LogOut, Plus, RefreshCw, Search, Truck } from "lucide-react";
+import { Plus, Printer, QrCode, RefreshCw, Search, Truck, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { useApi, refreshApi } from "@/hooks/use-api";
 import { useCan } from "@/components/layout/user-context";
-import { useListQuery, useUrlParam } from "@/hooks/use-list";
-import { useFarmerBondOptions, useFarmerOptions } from "@/hooks/use-options";
-import { gateEntrySchema } from "@/lib/validations";
+import { gatepassCreateSchema } from "@/lib/validations";
 import { apiSend, type ListResponse } from "@/lib/api";
 import { PageHeader } from "@/components/shared/page-header";
-import { DataTable } from "@/components/shared/data-table";
-import { StatusBadge } from "@/components/shared/status-badge";
-import { ErrorState } from "@/components/shared/form";
-import { ConfirmDialog } from "@/components/shared/confirm-dialog";
+import { ErrorState, PageSkeleton } from "@/components/shared/form";
 import { FormDialog } from "@/components/shared/form-dialog";
 import { Field, FormSection } from "@/components/shared/form";
-import { DocumentLinks } from "@/components/shared/document-buttons";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, SelectNative, Textarea } from "@/components/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fmt } from "@/lib/format";
+import { inr, toDateStr } from "@/lib/dates";
+import { cn } from "@/lib/utils";
 
-type GateRow = {
-  id: number; gateNumber: string; vehicleNumber: string; driverName: string | null; driverMobile: string | null; purpose: string;
-  farmerId: number | null; farmerName: string | null; farmerCode: string | null; bondId: number | null; bondNumber: string | null;
-  packetCount: number; securityStaff: string | null; entryAt: string; exitAt: string | null; status: string; remarks: string | null;
+type GatepassRow = {
+  gatepass: {
+    id: number;
+    gatepassNumber: string;
+    receiptNumber: string;
+    truckNumber: string;
+    driverName: string | null;
+    driverMobile: string | null;
+    loadingDate: string;
+    loadingTime: string | null;
+    totalPackets: number;
+    totalCharges: number;
+    paymentStatus: string;
+    status: string;
+    createdAt: string;
+  };
+  bondCount: number;
+  bondNumbers: string;
+  farmerNames: string;
 };
-type TruckRow = { id: number; registrationNumber: string; vehicleType: string | null; ownerName: string | null; ownerMobile: string | null; capacityKg: number | null; capacityPackets: number | null; isActive: boolean; totalTrips: number; lastEntryAt: string | null };
 
-const emptyEntry = { vehicleNumber: "", vehicleType: "Truck", ownerName: "", driverName: "", driverMobile: "", purpose: "visit", farmerId: "", bondId: "", packetCount: "0", securityStaff: "", remarks: "" };
+type EligibleAllocation = {
+  allocationId: number;
+  allocationNumber: string;
+  bondId: number;
+  bondNumber: string;
+  farmerName: string;
+  variety: string;
+  shedId: number;
+  shedCode: string;
+  shedName: string;
+  allocatedPackets: number;
+  remainingPackets: number;
+  availableToDispatch: number;
+};
+
+const STATUS_STYLE: Record<string, string> = {
+  pending_verification: "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300",
+  exit_approved: "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300",
+  rejected: "bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300",
+  cancelled: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400",
+  expired: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400",
+  draft: "bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300",
+};
 
 export default function GatePage() {
   const can = useCan();
-  const [tab, setTab] = React.useState("gate");
-  const [status, setStatus] = useUrlParam("status");
-  const list = useListQuery({ status: status || undefined });
-  const { data, error, isLoading, isValidating, mutate } = useApi<ListResponse<GateRow>>(`/api/gate?${list.qs}`);
-  const { data: trucks, isLoading: trucksLoading } = useApi<TruckRow[]>("/api/trucks");
-  const { data: farmers } = useFarmerOptions();
+  const [q, setQ] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState("all");
+  const { data, error, isLoading, isValidating, mutate } = useApi<ListResponse<GatepassRow>>(
+    `/api/gatepasses?q=${encodeURIComponent(q)}&status=${encodeURIComponent(statusFilter)}`,
+  );
+  const { data: eligible, mutate: mutateEligible } = useApi<EligibleAllocation[]>("/api/gatepasses/eligible-allocations");
+
   const [open, setOpen] = React.useState(false);
-  const [form, setForm] = React.useState(emptyEntry);
+  const [selected, setSelected] = React.useState<Record<number, string>>({});
+  const [form, setForm] = React.useState({
+    truckNumber: "",
+    driverName: "",
+    driverMobile: "",
+    loadingDate: toDateStr(),
+    loadingTime: "",
+    totalCharges: "0",
+    paymentStatus: "paid" as "paid" | "partial" | "unpaid",
+    remarks: "",
+  });
+  const [createdQr, setCreatedQr] = React.useState<{ id: number; gatepassNumber: string; qrPayload: string; qrToken: string } | null>(null);
+  const [busy, setBusy] = React.useState(false);
   const [formErr, setFormErr] = React.useState<string | null>(null);
-  const [saving, setSaving] = React.useState(false);
-  const { data: bonds } = useFarmerBondOptions(form.farmerId || undefined);
-  const [exiting, setExiting] = React.useState<GateRow | null>(null);
-  const [exitBusy, setExitBusy] = React.useState(false);
-  const rows = data?.rows ?? [];
 
-  function openNew() { setForm(emptyEntry); setFormErr(null); setOpen(true); }
+  const selectedItems = React.useMemo(() => {
+    const out: Array<{ bondId: number; shedAllocationId: number; packetQuantity: number }> = [];
+    for (const alloc of eligible ?? []) {
+      const qty = Number(selected[alloc.allocationId] || 0);
+      if (qty > 0) {
+        out.push({ bondId: alloc.bondId, shedAllocationId: alloc.allocationId, packetQuantity: qty });
+      }
+    }
+    return out;
+  }, [eligible, selected]);
 
-  async function submitEntry() {
+  const totalSelectedPackets = selectedItems.reduce((s, i) => s + i.packetQuantity, 0);
+
+  async function submitGatepass() {
     setFormErr(null);
-    const parsed = gateEntrySchema.safeParse({
-      ...form,
-      farmerId: form.farmerId ? Number(form.farmerId) : null,
-      bondId: form.bondId ? Number(form.bondId) : null,
-      packetCount: Number(form.packetCount || 0),
-    });
-    if (!parsed.success) { const m = parsed.error.issues[0]?.message ?? "Check the form fields"; setFormErr(m); return; }
-    setSaving(true);
+    const parsed = gatepassCreateSchema.safeParse({ ...form, items: selectedItems });
+    if (!parsed.success) {
+      setFormErr(parsed.error.issues[0]?.message ?? "Check gatepass details");
+      return;
+    }
+    setBusy(true);
     try {
-      const res = await apiSend<{ gateNumber: string; vehicleNumber: string }>("/api/gate", "POST", parsed.data);
-      toast.success(`Gate entry ${res.gateNumber} recorded`, { description: `Truck ${res.vehicleNumber} is now inside the premises.` });
+      const res = await apiSend<{ gatepass: { id: number; gatepassNumber: string }; qrPayload: string; qrToken: string }>(
+        "/api/gatepasses",
+        "POST",
+        parsed.data,
+      );
+      toast.success(`Gatepass ${res.gatepass.gatepassNumber} created`, {
+        description: "Awaiting gatekeeper QR verification for final truck exit.",
+      });
       setOpen(false);
-      await refreshApi("/api/gate", "/api/trucks", "/api/dashboard");
+      setCreatedQr({
+        id: res.gatepass.id,
+        gatepassNumber: res.gatepass.gatepassNumber,
+        qrPayload: res.qrPayload,
+        qrToken: res.qrToken,
+      });
+      await refreshApi("/api/gatepasses", "/api/gatepasses/eligible-allocations", "/api/dashboard");
       await mutate();
-    } catch (e) { const m = e instanceof Error ? e.message : "Could not record gate entry"; setFormErr(m); toast.error(m); } finally { setSaving(false); }
+      await mutateEligible();
+    } catch (e) {
+      const m = e instanceof Error ? e.message : "Could not create gatepass";
+      setFormErr(m);
+      toast.error(m);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  async function confirmExit() {
-    if (!exiting) return;
-    setExitBusy(true);
+  async function cancelGp(id: number) {
+    setBusy(true);
     try {
-      await apiSend(`/api/gate/${exiting.id}/exit`, "POST", {});
-      toast.success(`Truck ${exiting.vehicleNumber} marked as exited`);
-      setExiting(null);
-      await refreshApi("/api/gate", "/api/trucks", "/api/dashboard");
+      await apiSend(`/api/gatepasses/${id}/cancel`, "POST", {});
+      toast.success("Gatepass cancelled");
+      await refreshApi("/api/gatepasses", "/api/gatepasses/eligible-allocations", "/api/dashboard");
       await mutate();
-    } catch (e) { toast.error(e instanceof Error ? e.message : "Could not record exit"); } finally { setExitBusy(false); }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not cancel gatepass");
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const gateCols = React.useMemo<ColumnDef<GateRow, any>[]>(() => [
-    { id: "gate", header: "Gate pass", cell: ({ row }) => <div><p className="font-semibold text-primary">{row.original.gateNumber}</p><p className="text-[11px] text-muted-foreground">{fmt.date(row.original.entryAt)} · {fmt.time(row.original.entryAt)}</p></div> },
-    { id: "truck", header: "Vehicle & driver", cell: ({ row }) => <div><p className="font-semibold">{row.original.vehicleNumber}</p><p className="text-[11px] text-muted-foreground">{row.original.driverName ?? "Driver not recorded"}{row.original.driverMobile ? ` · ${row.original.driverMobile}` : ""}</p></div> },
-    { id: "purpose", header: "Purpose", cell: ({ row }) => <span className="inline-flex rounded-full bg-muted px-2.5 py-1 text-[11px] font-medium capitalize">{row.original.purpose}</span> },
-    { id: "party", header: "Farmer / Bond", cell: ({ row }) => row.original.farmerName ? <div><Link href={`/farmers/${row.original.farmerId}`} className="font-medium hover:text-primary hover:underline" onClick={(e) => e.stopPropagation()}>{row.original.farmerName}</Link><p className="text-[11px] text-muted-foreground">{row.original.farmerCode}{row.original.bondNumber ? ` · ${row.original.bondNumber}` : ""}</p></div> : <span className="text-muted-foreground">—</span> },
-    { id: "packets", header: "Packets", cell: ({ row }) => <span className="font-medium tabular-nums">{fmt.num(row.original.packetCount)}</span>, meta: { className: "text-right" } },
-    { id: "times", header: "Entry / exit", cell: ({ row }) => <div><p className="text-[12px]">In: {fmt.time(row.original.entryAt)}</p><p className="text-[11px] text-muted-foreground">{row.original.exitAt ? `Out: ${fmt.time(row.original.exitAt)}` : "Still inside"}</p></div> },
-    { id: "status", header: "Status", cell: ({ row }) => <StatusBadge kind="gate" status={row.original.status} /> },
-    {
-      id: "actions", header: "", enableSorting: false,
-      cell: ({ row }) => (
-        <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-          <DocumentLinks type="gate-pass" id={row.original.id} size="icon-sm" />
-          {can("gate.manage") && row.original.status === "inside" && <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => setExiting(row.original)}><LogOut className="size-3.5" /> Exit</Button>}
-        </div>
-      ),
-    },
-  ], [can]);
+  if (isLoading && !data) return <PageSkeleton />;
+  if (error && !data) {
+    return (
+      <div className="space-y-5">
+        <PageHeader eyebrow="Storage & Dispatch" title="Gatepass Management" description="Generate multi-bond dispatch gatepasses with unique verification QR codes." />
+        <ErrorState message={error instanceof Error ? error.message : "Could not load gatepasses."} onRetry={() => void mutate()} />
+      </div>
+    );
+  }
 
-  const truckCols = React.useMemo<ColumnDef<TruckRow, any>[]>(() => [
-    { id: "reg", header: "Registration", cell: ({ row }) => <div className="flex items-center gap-2.5"><span className="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary"><Truck className="size-4" /></span><span className="font-semibold">{row.original.registrationNumber}</span></div> },
-    { id: "type", header: "Type", cell: ({ row }) => row.original.vehicleType ?? "Truck" },
-    { id: "owner", header: "Owner", cell: ({ row }) => <div><p>{row.original.ownerName ?? "—"}</p><p className="text-[11px] text-muted-foreground">{row.original.ownerMobile ?? ""}</p></div> },
-    { id: "capacity", header: "Capacity", cell: ({ row }) => <span className="text-[13px]">{row.original.capacityPackets ? `${fmt.num(row.original.capacityPackets)} packets` : "—"}{row.original.capacityKg ? ` · ${fmt.num(row.original.capacityKg)} kg` : ""}</span> },
-    { id: "trips", header: "Trips", cell: ({ row }) => <span className="font-semibold tabular-nums">{fmt.num(row.original.totalTrips)}</span> },
-    { id: "last", header: "Last entry", cell: ({ row }) => <span className="text-[12px] text-muted-foreground">{row.original.lastEntryAt ? fmt.datetime(row.original.lastEntryAt) : "—"}</span> },
-  ], []);
+  const rows = data?.rows ?? [];
 
   return (
     <div className="space-y-6">
-      <PageHeader eyebrow="Operations" title="Gate & trucks" description="Truck entry, exit, gate passes and the vehicle register for the cold storage premises." actions={
-        <>
-          <Button variant="outline" size="sm" onClick={() => { void mutate(); }} disabled={isValidating}><RefreshCw className={isValidating ? "size-3.5 animate-spin" : "size-3.5"} /> Refresh</Button>
-          {can("gate.manage") && <Button size="sm" onClick={openNew}><Plus /> New gate entry</Button>}
-        </>
-      } />
+      <PageHeader
+        eyebrow="Storage & Dispatch"
+        title="Gatepass Management"
+        description="Select one or multiple claimed bonds from sheds, enter truck details, and generate a unique QR-coded dispatch gatepass."
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => { void mutate(); void mutateEligible(); }} disabled={isValidating}>
+              <RefreshCw className={isValidating ? "size-3.5 animate-spin" : "size-3.5"} /> Refresh
+            </Button>
+            {can("gate.manage") && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setSelected({});
+                  setForm({ truckNumber: "", driverName: "", driverMobile: "", loadingDate: toDateStr(), loadingTime: new Date().toTimeString().slice(0, 5), totalCharges: "0", paymentStatus: "paid", remarks: "" });
+                  setFormErr(null);
+                  setOpen(true);
+                }}
+              >
+                <Plus /> Generate Gatepass
+              </Button>
+            )}
+          </>
+        }
+      />
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList><TabsTrigger value="gate">Gate movements</TabsTrigger><TabsTrigger value="trucks">Truck register ({trucks?.length ?? 0})</TabsTrigger></TabsList>
-        <TabsContent value="gate" className="mt-4">
-          {error && !data ? <ErrorState message={error instanceof Error ? error.message : "Could not load gate entries."} onRetry={() => void mutate()} /> : (
-            <Card className="overflow-hidden">
-              <DataTable
-                columns={gateCols} data={rows} loading={isLoading || (isValidating && rows.length === 0)} total={data?.total ?? 0} page={list.page} pageSize={list.pageSize}
-                onPageChange={list.setPage} onPageSizeChange={list.setPageSize}
-                emptyTitle={list.debouncedQ || status ? "No gate entries match your filters" : "No truck movements recorded"}
-                emptyDescription="Record a truck entry at the gate. Gate passes can be printed and exit time can be captured when the truck leaves."
-                emptyAction={can("gate.manage") ? <Button size="sm" onClick={openNew}><Plus /> New gate entry</Button> : undefined}
-                toolbar={
-                  <>
-                    <div className="relative w-full sm:max-w-xs"><Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={list.q} onChange={(e) => list.setQ(e.target.value)} placeholder="Search gate pass, truck, driver, farmer…" className="h-9 pl-9" /></div>
-                    <div className="flex items-center gap-2">
-                      <SelectNative value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 w-[150px]" aria-label="Filter gate status"><option value="">All trucks</option><option value="inside">Inside premises</option><option value="exited">Exited</option></SelectNative>
-                      <span className="text-xs text-muted-foreground">{fmt.num(data?.total ?? 0)} entries</span>
+      <Card>
+        <CardHeader className="flex-col gap-3 border-b border-border/70 sm:flex-row sm:items-center sm:justify-between">
+          <CardTitle className="text-base">Dispatch Gatepasses</CardTitle>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
+              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search Gatepass ID or Truck…" className="h-8 w-56 pl-8 text-xs" />
+            </div>
+            <SelectNative value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="h-8 w-44 text-xs">
+              <option value="all">All statuses</option>
+              <option value="pending_verification">Pending Verification</option>
+              <option value="exit_approved">Exit Approved</option>
+              <option value="rejected">Rejected</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="expired">Expired</option>
+            </SelectNative>
+          </div>
+        </CardHeader>
+        <CardContent className="p-0">
+          {rows.length === 0 ? (
+            <p className="p-8 text-center text-sm text-muted-foreground">No gatepasses generated yet.</p>
+          ) : (
+            <div className="divide-y divide-border/70">
+              {rows.map((r) => {
+                const gp = r.gatepass;
+                return (
+                  <div key={gp.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-primary">{gp.gatepassNumber}</span>
+                        <span className="inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 text-xs font-semibold">
+                          <Truck className="size-3" /> {gp.truckNumber}
+                        </span>
+                        <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize", STATUS_STYLE[gp.status] ?? "bg-muted")}>
+                          {gp.status.replace(/_/g, " ")}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Bonds: <span className="font-medium text-foreground">{r.bondNumbers || "—"}</span> · Farmers: {r.farmerNames || "—"} ·{" "}
+                        <span className="font-semibold text-foreground">{fmt.num(gp.totalPackets)} packets</span> · Payment: {gp.paymentStatus.toUpperCase()} ({inr(gp.totalCharges)})
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Receipt: {gp.receiptNumber} · Loading: {gp.loadingDate} {gp.loadingTime || ""}
+                      </p>
                     </div>
-                  </>
-                }
-              />
-            </Card>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={`/api/documents/gatepass/${gp.id}?format=a4`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium hover:bg-muted"
+                      >
+                        <Printer className="size-3.5" /> A4 Slip
+                      </a>
+                      <a
+                        href={`/api/documents/gatepass/${gp.id}?format=thermal`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium hover:bg-muted"
+                      >
+                        <Printer className="size-3.5" /> Thermal
+                      </a>
+                      {can("gate.manage") && gp.status === "pending_verification" && (
+                        <Button size="sm" variant="outline" disabled={busy} onClick={() => void cancelGp(gp.id)}>
+                          <XCircle className="size-3.5" /> Cancel
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
-        </TabsContent>
-        <TabsContent value="trucks" className="mt-4">
-          <Card className="overflow-hidden">
-            <DataTable columns={truckCols} data={trucks ?? []} loading={trucksLoading} clientPageSize={10} emptyTitle="No trucks registered" emptyDescription="Trucks are added automatically when a gate entry or loading is recorded." />
-          </Card>
-        </TabsContent>
-      </Tabs>
+        </CardContent>
+      </Card>
 
-      <FormDialog open={open} onOpenChange={(v) => !saving && setOpen(v)} title="New gate entry" description="Record a truck entering the premises. A gate pass number and printable pass are generated." onSubmit={() => void submitEntry()} loading={saving} submitLabel="Record entry" error={formErr} wide>
-        <FormSection title="Vehicle & driver">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Vehicle number" required><Input value={form.vehicleNumber} onChange={(e) => setForm({ ...form, vehicleNumber: e.target.value.toUpperCase() })} placeholder="e.g. HP 12 A 3456" className="uppercase" /></Field>
-            <Field label="Vehicle type"><SelectNative value={form.vehicleType} onChange={(e) => setForm({ ...form, vehicleType: e.target.value })}><option>Truck</option><option>Mini truck</option><option>Tractor</option><option>Tempo</option><option>Container</option><option>Pickup</option><option>Other</option></SelectNative></Field>
-            <Field label="Owner name"><Input value={form.ownerName} onChange={(e) => setForm({ ...form, ownerName: e.target.value })} placeholder="Optional" /></Field>
-            <Field label="Driver name"><Input value={form.driverName} onChange={(e) => setForm({ ...form, driverName: e.target.value })} placeholder="Optional" /></Field>
-            <Field label="Driver mobile"><Input value={form.driverMobile} onChange={(e) => setForm({ ...form, driverMobile: e.target.value })} inputMode="numeric" maxLength={10} placeholder="Optional" /></Field>
-            <Field label="Purpose" required><SelectNative value={form.purpose} onChange={(e) => setForm({ ...form, purpose: e.target.value })}><option value="visit">Visit / enquiry</option><option value="loading">Potato loading</option><option value="unloading">Potato unloading / release</option><option value="delivery">Delivery</option><option value="other">Other</option></SelectNative></Field>
-          </div>
+      {/* Multi-bond Gatepass Creation Dialog */}
+      <FormDialog
+        open={open}
+        onOpenChange={(v) => !busy && setOpen(v)}
+        title="Generate Multi-Bond Gatepass"
+        description="Select one or more bond shed allocations and enter truck dispatch details. Inventory updates only after Gatekeeper approval."
+        onSubmit={() => void submitGatepass()}
+        loading={busy}
+        submitLabel={`Generate Gatepass (${totalSelectedPackets} pkts)`}
+        wide
+        error={formErr}
+      >
+        <FormSection title="1. Select Bonds & Packet Quantities">
+          {!(eligible ?? []).length ? (
+            <p className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
+              No claimed bond allocations with available packets. Claim a bond first in Bond Claiming.
+            </p>
+          ) : (
+            <div className="max-h-56 space-y-2 overflow-y-auto rounded-lg border p-2">
+              {(eligible ?? []).map((a) => (
+                <div key={a.allocationId} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 p-2.5 text-xs">
+                  <div>
+                    <p className="font-semibold text-primary">
+                      {a.bondNumber} <span className="font-normal text-foreground">· {a.farmerName}</span>
+                    </p>
+                    <p className="text-muted-foreground">
+                      Shed {a.shedCode} · {a.variety} · Available to dispatch: <b className="text-foreground">{fmt.num(a.availableToDispatch)} pkts</b>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="number"
+                      min={0}
+                      max={a.availableToDispatch}
+                      placeholder="0"
+                      value={selected[a.allocationId] ?? ""}
+                      onChange={(e) => setSelected((s) => ({ ...s, [a.allocationId]: e.target.value }))}
+                      className="h-8 w-24 text-right font-mono"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 text-[11px]"
+                      onClick={() => setSelected((s) => ({ ...s, [a.allocationId]: String(a.availableToDispatch) }))}
+                    >
+                      All
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </FormSection>
-        <FormSection title="Farmer & bond (optional)">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Farmer"><SelectNative value={form.farmerId} onChange={(e) => setForm({ ...form, farmerId: e.target.value, bondId: "" })}><option value="">Not linked to a farmer</option>{(farmers ?? []).map((f) => <option key={f.id} value={f.id}>{f.name} · {f.code} · {f.mobile}</option>)}</SelectNative></Field>
-            <Field label="Bond" hint={form.farmerId ? "Optional — link this trip to a bond" : "Select a farmer first"}><SelectNative value={form.bondId} disabled={!form.farmerId} onChange={(e) => setForm({ ...form, bondId: e.target.value })}><option value="">No bond selected</option>{(bonds ?? []).map((b) => <option key={b.id} value={b.id}>{b.bondNumber} · {b.variety}</option>)}</SelectNative></Field>
-            <Field label="Packet count"><Input type="number" min={0} value={form.packetCount} onChange={(e) => setForm({ ...form, packetCount: e.target.value })} /></Field>
-            <Field label="Security staff on duty"><Input value={form.securityStaff} onChange={(e) => setForm({ ...form, securityStaff: e.target.value })} placeholder="Defaults to your name" /></Field>
+
+        <FormSection title="2. Truck & Dispatch Details">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Truck Number" required>
+              <Input value={form.truckNumber} onChange={(e) => setForm({ ...form, truckNumber: e.target.value.toUpperCase() })} placeholder="UP25AB1234" className="font-mono uppercase" />
+            </Field>
+            <Field label="Driver Name">
+              <Input value={form.driverName} onChange={(e) => setForm({ ...form, driverName: e.target.value })} placeholder="Optional" />
+            </Field>
+            <Field label="Driver Mobile">
+              <Input value={form.driverMobile} onChange={(e) => setForm({ ...form, driverMobile: e.target.value })} placeholder="Optional" />
+            </Field>
+            <Field label="Loading Date" required>
+              <Input type="date" value={form.loadingDate} onChange={(e) => setForm({ ...form, loadingDate: e.target.value })} />
+            </Field>
+            <Field label="Loading Time">
+              <Input type="time" value={form.loadingTime} onChange={(e) => setForm({ ...form, loadingTime: e.target.value })} />
+            </Field>
+            <Field label="Payment Status">
+              <SelectNative value={form.paymentStatus} onChange={(e) => setForm({ ...form, paymentStatus: e.target.value as "paid" | "partial" | "unpaid" })}>
+                <option value="paid">Paid</option>
+                <option value="partial">Partial</option>
+                <option value="unpaid">Unpaid</option>
+              </SelectNative>
+            </Field>
           </div>
-          <Field label="Remarks"><Textarea rows={2} value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} placeholder="Optional note" /></Field>
+          <Field label="Admin Remarks">
+            <Textarea rows={2} value={form.remarks} onChange={(e) => setForm({ ...form, remarks: e.target.value })} placeholder="Optional dispatch notes" />
+          </Field>
         </FormSection>
       </FormDialog>
 
-      <ConfirmDialog open={Boolean(exiting)} onOpenChange={(v) => !v && setExiting(null)} title={`Record exit for ${exiting?.vehicleNumber ?? "truck"}?`} description={`Gate pass ${exiting?.gateNumber ?? ""} will be closed with the current time as exit time.`} confirmLabel="Confirm exit" loading={exitBusy} onConfirm={confirmExit} />
+      {/* Generated QR Modal */}
+      <Dialog open={Boolean(createdQr)} onOpenChange={(v) => !v && setCreatedQr(null)}>
+        <DialogContent className="max-w-sm text-center">
+          <DialogHeader>
+            <DialogTitle className="flex items-center justify-center gap-2">
+              <QrCode className="size-5 text-primary" /> Gatepass QR Generated
+            </DialogTitle>
+          </DialogHeader>
+          {createdQr && (
+            <div className="space-y-4 py-2">
+              <p className="text-lg font-bold text-primary">{createdQr.gatepassNumber}</p>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`/api/qr?text=${encodeURIComponent(createdQr.qrPayload)}`} alt="Gatepass QR" className="mx-auto size-48 rounded-xl border bg-white p-2" />
+              <p className="text-xs text-muted-foreground">Gatekeeper scans this one-time QR code at the exit gate to approve dispatch.</p>
+              <div className="flex justify-center gap-2">
+                <a
+                  href={`/api/documents/gatepass/${createdQr.id}?format=a4&token=${encodeURIComponent(createdQr.qrToken)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground"
+                >
+                  <Printer className="size-3.5" /> Print A4 Slip
+                </a>
+                <a
+                  href={`/api/documents/gatepass/${createdQr.id}?format=thermal&token=${encodeURIComponent(createdQr.qrToken)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium"
+                >
+                  <Printer className="size-3.5" /> Thermal Slip
+                </a>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
