@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import jsQR from "jsqr";
 import { AlertTriangle, Camera, CameraOff, CheckCircle2, QrCode, ScanLine, ShieldCheck, Truck, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch, apiSend, type ListResponse } from "@/lib/api";
@@ -88,12 +89,15 @@ export default function GateVerifyPage() {
       for (const track of streamRef.current.getTracks()) track.stop();
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     setCamActive(false);
   }, []);
 
   React.useEffect(() => () => stopCamera(), [stopCamera]);
 
-  async function lookup(rawCode: string) {
+  const lookup = React.useCallback(async (rawCode: string) => {
     const q = rawCode.trim();
     if (!q) return;
     setErr(null);
@@ -111,45 +115,60 @@ export default function GateVerifyPage() {
     } finally {
       setLoading(false);
     }
-  }
+  }, [mutateHistory]);
+
+  React.useEffect(() => {
+    if (!camActive || !streamRef.current || !videoRef.current) return;
+    const video = videoRef.current;
+    video.srcObject = streamRef.current;
+    void video.play().catch(() => {});
+
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    let rafId = 0;
+    let cancelled = false;
+
+    const scanFrame = () => {
+      if (cancelled || !streamRef.current) return;
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0 && ctx) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const decoded = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: "dontInvert" });
+        if (decoded?.data) {
+          stopCamera();
+          void lookup(decoded.data);
+          return;
+        }
+      }
+      rafId = requestAnimationFrame(scanFrame);
+    };
+    rafId = requestAnimationFrame(scanFrame);
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [camActive, stopCamera, lookup]);
 
   async function startCamera() {
     setErr(null);
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-      setErr("Camera access is not supported in this browser. Enter the gatepass number or token manually.");
+      setErr("Camera access is not supported in this browser (or requires HTTPS). Enter the gatepass number manually.");
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } } });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      }
       streamRef.current = stream;
       setCamActive(true);
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      const Detector = (window as unknown as { BarcodeDetector?: new (opts: { formats: string[] }) => { detect: (el: HTMLVideoElement) => Promise<Array<{ rawValue: string }>> } }).BarcodeDetector;
-      if (!Detector) {
-        toast.info("Live QR auto-detect is not supported in this browser; enter the gatepass number manually.");
-        return;
-      }
-      const detector = new Detector({ formats: ["qr_code"] });
-      const scanTick = async () => {
-        if (!streamRef.current || !videoRef.current) return;
-        try {
-          const codes = await detector.detect(videoRef.current);
-          if (codes.length > 0 && codes[0].rawValue) {
-            stopCamera();
-            await lookup(codes[0].rawValue);
-            return;
-          }
-        } catch {
-          // ignore
-        }
-        if (streamRef.current) requestAnimationFrame(() => void scanTick());
-      };
-      requestAnimationFrame(() => void scanTick());
     } catch {
-      setErr("Could not access camera. Check browser permissions or enter the gatepass code manually.");
+      setErr("Could not access camera. Allow camera permission in browser settings or enter the gatepass code manually.");
       stopCamera();
     }
   }

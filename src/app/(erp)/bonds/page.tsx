@@ -72,14 +72,29 @@ export default function BondsPage() {
     },
     { id: "billing", header: "Invoice balance", cell: ({ row }) => <div><p className={`font-semibold tabular-nums ${Number(row.original.invoiceBalance ?? 0) > 0 ? "text-amber-600 dark:text-amber-400" : "text-foreground"}`}>{row.original.invoiceBalance != null ? inr(row.original.invoiceBalance) : "—"}</p><p className="text-[11px] text-muted-foreground">{row.original.invoiceNumber ? `${row.original.invoiceNumber} · ${inr(row.original.invoiceTotal ?? 0)}` : "No invoice"}</p></div> },
     { id: "status", header: "Status", cell: ({ row }) => <StatusBadge kind="bond" status={row.original.status} /> },
-    { id: "actions", header: "", enableSorting: false, cell: ({ row }) => <div className="flex justify-end" onClick={(e) => e.stopPropagation()}><Button variant="ghost" size="icon-sm" title="Open bond" onClick={() => router.push(`/bonds/${row.original.id}`)}><Eye /></Button></div> },
-  ], [router]);
+    {
+      id: "actions",
+      header: "",
+      enableSorting: false,
+      cell: ({ row }) => (
+        <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+          {can("bonds.create") && row.original.status !== "cancelled" && row.original.status !== "fully_released" && (
+            <Button variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => router.push(`/claims?bondId=${row.original.id}`)}>
+              Claim
+            </Button>
+          )}
+          <Button variant="ghost" size="icon-sm" title="Open bond" onClick={() => router.push(`/bonds/${row.original.id}`)}><Eye /></Button>
+        </div>
+      ),
+    },
+  ], [router, can]);
 
   return (
     <div className="space-y-6">
       <PageHeader eyebrow="Operations" title="Potato bonds" description="Season-wise digital storage bonds with loaded, released and billed quantities." actions={
         <>
           <Button variant="outline" size="sm" onClick={() => void mutate()} disabled={isValidating}><RefreshCw className={isValidating ? "size-3.5 animate-spin" : "size-3.5"} /> Refresh</Button>
+          {can("bonds.create") && <Button variant="outline" size="sm" onClick={() => router.push("/claims")}>Claim Bond</Button>}
           {can("bonds.create") && <Button size="sm" onClick={() => setCreateOpen(true)}><Plus /> New bond</Button>}
         </>
       } />

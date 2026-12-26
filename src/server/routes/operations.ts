@@ -889,7 +889,7 @@ async function handleClaims(ctx: RouteContext) {
     return jsonData({ rows, total: Number(cnt?.c ?? 0), page, pageSize, companyUpiId: settings.upiId ?? null, companyName: settings.companyName });
   }
   if (method === "POST" && !path[1]) {
-    const actor = await requirePerm("bonds.manage");
+    const actor = await requirePerm("bonds.create");
     const input = await parseBody(req, bondClaimSchema);
     return jsonData(await createBondClaim(db, actor, input), 201);
   }

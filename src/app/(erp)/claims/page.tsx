@@ -83,6 +83,28 @@ export default function ClaimsPage() {
     transactionReference: "",
     notes: "",
   });
+
+  React.useEffect(() => {
+    if (typeof window === "undefined" || !bondsData?.rows?.length) return;
+    const bid = new URLSearchParams(window.location.search).get("bondId");
+    if (!bid) return;
+    const b = bondsData.rows.find((x) => x.id === Number(bid));
+    if (b && !open) {
+      const rem = Math.max(0, b.packetCount - (b.claimedPackets ?? 0));
+      const rate = String(b.storageRate ?? 10);
+      setForm({
+        bondId: String(b.id),
+        shedId: "",
+        claimedPackets: rem > 0 ? String(rem) : "",
+        storageRate: rate,
+        paidAmount: rem > 0 ? String(rem * Number(rate)) : "",
+        paymentMethod: "cash",
+        transactionReference: "",
+        notes: "",
+      });
+      setOpen(true);
+    }
+  }, [bondsData, open]);
   const [payRow, setPayRow] = React.useState<ClaimRow | null>(null);
   const [payForm, setPayForm] = React.useState({ amount: "", paymentMethod: "cash", transactionReference: "", notes: "" });
   const [busy, setBusy] = React.useState(false);
@@ -174,7 +196,7 @@ export default function ClaimsPage() {
             <Button variant="outline" size="sm" onClick={() => void mutate()} disabled={isValidating}>
               <RefreshCw className={isValidating ? "size-3.5 animate-spin" : "size-3.5"} /> Refresh
             </Button>
-            {can("bonds.manage") && (
+            {can("bonds.create") && (
               <Button
                 size="sm"
                 onClick={() => {
